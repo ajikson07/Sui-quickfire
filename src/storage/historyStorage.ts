@@ -1,0 +1,182 @@
+import type {
+  LocalGameStats,
+  RoundResult,
+  StoredGameSummary,
+} from '../types/game';
+
+const STORAGE_KEY = 'sui_quickfire_history_v1';
+const MAX_STORED_ROUNDS = 50;
+
+export interface GameHistoryRepository {
+  getHistory(): StoredGameSummary[];
+  saveRound(result: RoundResult): StoredGameSummary[];
+  getStats(history?: StoredGameSummary[]): LocalGameStats;
+  clearHistory(): void;
+}
+
+export const QUESTION_BANK_VERSION = 'v3.0-310q';
+
+export function toStoredSummary(
+  result: RoundResult,
+  startedAt?: string,
+): StoredGameSummary {
+  return {
+    id: result.id,
+    score: result.score,
+    correctCount: result.correctCount,
+    incorrectCount: result.incorrectCount,
+    unansweredCount: result.unansweredCount,
+    accuracyPercent: result.accuracyPercent,
+    averageResponseMs: result.averageResponseMs,
+    totalTimeMs: result.totalTimeMs,
+    performanceLabel: result.performance.label,
+    startedAt:
+      startedAt ??
+      new Date(
+        Math.max(0, new Date(result.completedAt).getTime() - result.totalTimeMs),
+      ).toISOString(),
+    completedAt: result.completedAt,
+    questionBankVersion: QUESTION_BANK_VERSION,
+    records: result.records,
+  };
+}
+
+const MIGRATION_DECISION_KEY_PREFIX = 'sui_quickfire_migration_handled_';
+
+export class LocalGameHistoryRepository implements GameHistoryRepository {
+  private storage: Storage | null;
+
+  constructor(storage?: Storage | null) {
+    if (storage !== undefined) {
+      this.storage = storage;
+    } else if (typeof window !== 'undefined' && window.localStorage) {
+      this.storage = window.localStorage;
+    } else {
+      this.storage = null;
+    }
+  }
+
+  getHistory(): StoredGameSummary[] {
+    if (!this.storage) {
+      return [];
+    }
+
+    try {
+      const raw = this.storage.getItem(STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(isValidStoredSummary);
+    } catch {
+      return [];
+    }
+  }
+
+  saveRound(result: RoundResult, startedAt?: string): StoredGameSummary[] {
+    const summary = toStoredSummary(result, startedAt);
+    const existing = this.getHistory();
+    const updated = [summary, ...existing].slice(0, MAX_STORED_ROUNDS);
+
+    if (this.storage) {
+      try {
+        this.storage.setItem(STORAGE_KEY, JSON.stringify(updated));
+      } catch {
+        // Ignore quota errors gracefully
+      }
+    }
+
+    return updated;
+  }
+
+  getHandledIdsForDiscordUser(discordUserId: string): string[] {
+    if (!this.storage || !discordUserId) return [];
+    try {
+      const raw = this.storage.getItem(
+        `${MIGRATION_DECISION_KEY_PREFIX}${discordUserId}`,
+      );
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((item): item is string => typeof item === 'string')
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  markIdsHandledForDiscordUser(
+    discordUserId: string,
+    recordIds: readonly string[],
+  ): void {
+    if (!this.storage || !discordUserId || recordIds.length === 0) return;
+    try {
+      const merged = Array.from(
+        new Set([...this.getHandledIdsForDiscordUser(discordUserId), ...recordIds]),
+      );
+      this.storage.setItem(
+        `${MIGRATION_DECISION_KEY_PREFIX}${discordUserId}`,
+        JSON.stringify(merged),
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  getPendingMigrationRounds(discordUserId: string): StoredGameSummary[] {
+    const handled = new Set(this.getHandledIdsForDiscordUser(discordUserId));
+    return this.getHistory().filter((entry) => !handled.has(entry.id));
+  }
+
+  getStats(history?: StoredGameSummary[]): LocalGameStats {
+    const entries = history ?? this.getHistory();
+    if (entries.length === 0) {
+      return {
+        gamesPlayed: 0,
+        personalBest: 0,
+        averageScore: 0,
+      };
+    }
+
+    let personalBest = 0;
+    let totalScore = 0;
+
+    for (const entry of entries) {
+      if (entry.score > personalBest) {
+        personalBest = entry.score;
+      }
+      totalScore += entry.score;
+    }
+
+    return {
+      gamesPlayed: entries.length,
+      personalBest,
+      averageScore: Math.round(totalScore / entries.length),
+    };
+  }
+
+  clearHistory(): void {
+    if (!this.storage) return;
+    try {
+      this.storage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+}
+
+function isValidStoredSummary(item: unknown): item is StoredGameSummary {
+  if (!item || typeof item !== 'object') return false;
+  const candidate = item as Record<string, unknown>;
+  return (
+    typeof candidate.id === 'string' &&
+    typeof candidate.score === 'number' &&
+    typeof candidate.correctCount === 'number' &&
+    typeof candidate.incorrectCount === 'number' &&
+    typeof candidate.unansweredCount === 'number' &&
+    typeof candidate.accuracyPercent === 'number' &&
+    typeof candidate.averageResponseMs === 'number' &&
+    typeof candidate.completedAt === 'string'
+  );
+}
+
+export const localHistoryRepository = new LocalGameHistoryRepository();

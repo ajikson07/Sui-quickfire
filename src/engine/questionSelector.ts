@@ -1,4 +1,5 @@
 import type {
+  CoreQuestionCategory,
   Difficulty,
   OptionLabel,
   PresentedOption,
@@ -12,18 +13,45 @@ export const DEFAULT_PROGRESSIVE_DIFFICULTIES: readonly Difficulty[] = [
   'Beginner',
   'Beginner',
   'Beginner',
+  'Beginner',
   'Intermediate',
   'Intermediate',
   'Intermediate',
   'Intermediate',
   'Advanced',
   'Advanced',
-  'Advanced',
+];
+
+export const CATEGORY_QUOTAS_WITH_TECH: readonly CoreQuestionCategory[] = [
+  'Sui fundamentals and everyday ecosystem knowledge',
+  'Sui fundamentals and everyday ecosystem knowledge',
+  'Sui fundamentals and everyday ecosystem knowledge',
+  'Sui projects, products and applications',
+  'Sui projects, products and applications',
+  'Sui projects, products and applications',
+  'Everyday usage, DeFi and digital assets',
+  'Everyday usage, DeFi and digital assets',
+  'Community, culture and ecosystem developments',
+  'Technical knowledge',
+];
+
+export const CATEGORY_QUOTAS_COMMUNITY_FOCUSED: readonly CoreQuestionCategory[] = [
+  'Sui fundamentals and everyday ecosystem knowledge',
+  'Sui fundamentals and everyday ecosystem knowledge',
+  'Sui fundamentals and everyday ecosystem knowledge',
+  'Sui projects, products and applications',
+  'Sui projects, products and applications',
+  'Sui projects, products and applications',
+  'Everyday usage, DeFi and digital assets',
+  'Everyday usage, DeFi and digital assets',
+  'Community, culture and ecosystem developments',
+  'Community, culture and ecosystem developments',
 ];
 
 export interface SelectionOptions {
   seenIds?: readonly string[];
   difficultyCurve?: readonly Difficulty[];
+  categoryPlan?: readonly CoreQuestionCategory[];
 }
 
 export function shuffleArray<T>(items: readonly T[]): T[] {
@@ -37,9 +65,49 @@ export function shuffleArray<T>(items: readonly T[]): T[] {
   return copy;
 }
 
+function buildRoundCategoryPlan(
+  count: number,
+  explicitPlan?: readonly CoreQuestionCategory[],
+): CoreQuestionCategory[] {
+  if (explicitPlan && explicitPlan.length > 0) {
+    return shuffleArray(
+      Array.from(
+        { length: count },
+        (_, i) => explicitPlan[i % explicitPlan.length],
+      ),
+    );
+  }
+
+  // Average across rounds matches 30% / 30% / 20% / 15% / 5%:
+  // 50% of 10-question rounds include 1 Technical + 1 Community question;
+  // 50% of 10-question rounds include 0 Technical + 2 Community questions.
+  const baseTemplate =
+    Math.random() < 0.5
+      ? CATEGORY_QUOTAS_WITH_TECH
+      : CATEGORY_QUOTAS_COMMUNITY_FOCUSED;
+
+  if (count === baseTemplate.length) {
+    return shuffleArray(baseTemplate);
+  }
+
+  return shuffleArray(
+    Array.from({ length: count }, (_, i) => baseTemplate[i % baseTemplate.length]),
+  );
+}
+
+function normalizeProjectKey(projectName?: string): string | null {
+  if (!projectName) return null;
+  const normalized = projectName.trim().toLowerCase();
+  if (!normalized || normalized === 'sui network' || normalized === 'sui') {
+    return null;
+  }
+  return normalized;
+}
+
 /**
- * Selects `count` distinct questions using balanced category diversity,
- * project diversity, progressive difficulty, and anti-repeat history.
+ * Selects `count` distinct questions using balanced community-first category
+ * quotas (30/30/20/15/5), distinct project diversity per round, progressive
+ * difficulty, and anti-repeat history.
  * Returns `PresentedQuestion[]` stripped of answer keys.
  */
 export function selectRoundQuestions(
@@ -58,24 +126,25 @@ export function selectRoundQuestions(
   const seenSet = new Set(options.seenIds ?? []);
   const difficultyCurve =
     options.difficultyCurve ?? DEFAULT_PROGRESSIVE_DIFFICULTIES;
+  const categoryPlan = buildRoundCategoryPlan(count, options.categoryPlan);
 
   // Shuffle full active pool up front so selection draws unpredictably across the whole bank
   const shuffledPool = shuffleArray(activePool);
 
   const selected: Question[] = [];
   const usedIds = new Set<string>();
-  const usedCategories = new Set<string>();
   const usedProjects = new Set<string>();
 
   for (let slot = 0; slot < count; slot += 1) {
     const targetDifficulty =
       difficultyCurve[slot % difficultyCurve.length] ?? 'Intermediate';
+    const targetCategory = categoryPlan[slot];
 
     const candidate = pickBestCandidate(shuffledPool, {
+      targetCategory,
       targetDifficulty,
       seenSet,
       usedIds,
-      usedCategories,
       usedProjects,
     });
 
@@ -85,9 +154,9 @@ export function selectRoundQuestions(
 
     selected.push(candidate);
     usedIds.add(candidate.id);
-    usedCategories.add(candidate.category);
-    if (candidate.projectName) {
-      usedProjects.add(candidate.projectName.toLowerCase());
+    const projectKey = normalizeProjectKey(candidate.projectName);
+    if (projectKey) {
+      usedProjects.add(projectKey);
     }
   }
 
@@ -139,45 +208,60 @@ export function selectRoundQuestions(
 function pickBestCandidate(
   pool: readonly Question[],
   ctx: {
+    targetCategory: CoreQuestionCategory;
     targetDifficulty: Difficulty;
     seenSet: Set<string>;
     usedIds: Set<string>;
-    usedCategories: Set<string>;
     usedProjects: Set<string>;
   },
 ): Question | undefined {
   const notInRound = (q: Question) => !ctx.usedIds.has(q.id);
   const isUnseen = (q: Question) => !ctx.seenSet.has(q.id);
+  const matchesCategory = (q: Question) => q.category === ctx.targetCategory;
   const matchesDiff = (q: Question) => q.difficulty === ctx.targetDifficulty;
-  const freshCategory = (q: Question) => !ctx.usedCategories.has(q.category);
-  const freshProject = (q: Question) =>
-    !q.projectName || !ctx.usedProjects.has(q.projectName.toLowerCase());
+  const freshProject = (q: Question) => {
+    const key = normalizeProjectKey(q.projectName);
+    return !key || !ctx.usedProjects.has(key);
+  };
 
-  // Priority tiers ensure: unseen > difficulty match & diversity > fallbacks
+  // Priority tiers enforce:
+  // 1) Target category ratio (30/30/20/15/5) + unseen + progressive difficulty + unique project
+  // 2) Target category + unseen + unique project (relaxing exact difficulty slot if needed)
+  // 3) Target category + seen fallback before ever overflowing into other categories
+  // 4) Non-technical category fallback for smaller custom test banks
+  const nonTechnical = (q: Question) => q.category !== 'Technical knowledge';
+
   const tiers: Array<(q: Question) => boolean> = [
     (q) =>
       notInRound(q) &&
       isUnseen(q) &&
+      matchesCategory(q) &&
       matchesDiff(q) &&
-      freshCategory(q) &&
       freshProject(q),
     (q) =>
-      notInRound(q) && isUnseen(q) && matchesDiff(q) && freshCategory(q),
+      notInRound(q) && isUnseen(q) && matchesCategory(q) && matchesDiff(q),
     (q) =>
-      notInRound(q) && isUnseen(q) && matchesDiff(q) && freshProject(q),
+      notInRound(q) && isUnseen(q) && matchesCategory(q) && freshProject(q),
+    (q) => notInRound(q) && isUnseen(q) && matchesCategory(q),
+    (q) =>
+      notInRound(q) &&
+      matchesCategory(q) &&
+      matchesDiff(q) &&
+      freshProject(q),
+    (q) => notInRound(q) && matchesCategory(q) && freshProject(q),
+    (q) => notInRound(q) && matchesCategory(q),
+    // Graceful fallbacks if a custom pool lacks the requested category
     (q) =>
       notInRound(q) &&
       isUnseen(q) &&
-      freshCategory(q) &&
+      nonTechnical(q) &&
+      matchesDiff(q) &&
       freshProject(q),
-    (q) => notInRound(q) && isUnseen(q) && matchesDiff(q),
+    (q) => notInRound(q) && isUnseen(q) && nonTechnical(q) && freshProject(q),
+    (q) => notInRound(q) && isUnseen(q) && freshProject(q),
     (q) => notInRound(q) && isUnseen(q),
-    (q) =>
-      notInRound(q) && matchesDiff(q) && freshCategory(q) && freshProject(q),
-    (q) => notInRound(q) && matchesDiff(q) && freshCategory(q),
     (q) => notInRound(q) && matchesDiff(q) && freshProject(q),
-    (q) => notInRound(q) && freshCategory(q) && freshProject(q),
-    (q) => notInRound(q) && matchesDiff(q),
+    (q) => notInRound(q) && freshProject(q),
     (q) => notInRound(q),
   ];
 

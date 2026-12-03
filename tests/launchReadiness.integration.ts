@@ -14,10 +14,14 @@ import {
 } from '../server/db.ts';
 import { clearRateLimitersForTests } from '../server/rateLimit.ts';
 import {
+  ACTIVE_QUESTIONS,
   QUESTION_CATEGORIES,
+  RETIRED_QUESTIONS,
   SUI_QUESTION_BANK,
+  getActiveQuestionPool,
   getQuestionCountByCategory,
 } from '../src/data/suiQuestions.ts';
+import { selectRoundQuestions } from '../src/engine/questionSelector.ts';
 import type {
   LeaderboardResponse,
   OptionLabel,
@@ -60,8 +64,15 @@ async function main() {
   resetDbForTests();
   clearRateLimitersForTests();
 
-  console.log('1. Auditing 310-question Sui knowledge bank integrity...');
-  assert.equal(SUI_QUESTION_BANK.length, 310);
+  console.log(
+    '1. Auditing rebalanced 300-active + 40-retired Sui knowledge bank integrity...',
+  );
+  const activePool = getActiveQuestionPool(SUI_QUESTION_BANK);
+  assert.equal(ACTIVE_QUESTIONS.length, 300);
+  assert.equal(RETIRED_QUESTIONS.length, 40);
+  assert.equal(activePool.length, 300);
+  assert.equal(SUI_QUESTION_BANK.length, 340);
+
   const seenIds = new Set<string>();
   const seenStems = new Set<string>();
   const validCategories = new Set<string>(QUESTION_CATEGORIES);
@@ -69,9 +80,11 @@ async function main() {
   for (const q of SUI_QUESTION_BANK) {
     assert.ok(!seenIds.has(q.id), `Duplicate ID: ${q.id}`);
     seenIds.add(q.id);
-    const stemKey = q.question.trim().toLowerCase();
-    assert.ok(!seenStems.has(stemKey), `Duplicate stem: ${q.id}`);
-    seenStems.add(stemKey);
+    if ((q.status ?? 'approved') === 'approved') {
+      const stemKey = q.question.trim().toLowerCase();
+      assert.ok(!seenStems.has(stemKey), `Duplicate stem: ${q.id}`);
+      seenStems.add(stemKey);
+    }
     assert.ok(validCategories.has(q.category), `Invalid category on ${q.id}`);
     assert.equal(q.options.length, 3, `Expected 3 options on ${q.id}`);
     assert.equal(
@@ -89,13 +102,73 @@ async function main() {
     );
   }
 
+  for (const rq of RETIRED_QUESTIONS) {
+    assert.equal(rq.status, 'retired');
+    assert.ok(rq.retiredReason && rq.retiredReason.length > 0);
+  }
+
+  const expectedCategoryCounts: Record<string, number> = {
+    'Sui fundamentals and everyday ecosystem knowledge': 90,
+    'Sui projects, products and applications': 90,
+    'Everyday usage, DeFi and digital assets': 60,
+    'Community, culture and ecosystem developments': 45,
+    'Technical knowledge': 15,
+  };
   const categoryCounts = getQuestionCountByCategory(SUI_QUESTION_BANK);
   for (const cat of QUESTION_CATEGORIES) {
-    assert.ok(
-      categoryCounts[cat] === 28 || categoryCounts[cat] === 29,
-      `Unexpected category count for ${cat}: ${categoryCounts[cat]}`,
+    assert.equal(
+      categoryCounts[cat],
+      expectedCategoryCounts[cat],
+      `Unexpected active category count for ${cat}: ${categoryCounts[cat]}`,
     );
   }
+
+  const difficultyCounts = { Beginner: 0, Intermediate: 0, Advanced: 0 };
+  for (const q of activePool) {
+    difficultyCounts[q.difficulty] += 1;
+  }
+  assert.equal(difficultyCounts.Beginner, 120);
+  assert.equal(difficultyCounts.Intermediate, 120);
+  assert.equal(difficultyCounts.Advanced, 60);
+
+  // Verify consecutive rounds never pick retired IDs, avoid repeats, cap technical <= 1/round, and keep projects diverse
+  const retiredIdSet = new Set(RETIRED_QUESTIONS.map((q) => q.id));
+  const rollingSeen: string[] = [];
+  for (let round = 0; round < 20; round += 1) {
+    const picked = selectRoundQuestions(SUI_QUESTION_BANK, 10, {
+      seenIds: rollingSeen,
+    });
+    assert.equal(picked.length, 10);
+    const roundIds = new Set(picked.map((p) => p.id));
+    assert.equal(roundIds.size, 10, `Duplicate question inside round ${round}`);
+    let techCount = 0;
+    const namedProjects = new Set<string>();
+    let namedProjectSlots = 0;
+    for (const p of picked) {
+      assert.equal(retiredIdSet.has(p.id), false, `Retired question leaked: ${p.id}`);
+      if (p.category === 'Technical knowledge') techCount += 1;
+      if (
+        p.projectName &&
+        p.projectName.toLowerCase() !== 'sui network' &&
+        p.projectName.toLowerCase() !== 'sui'
+      ) {
+        namedProjectSlots += 1;
+        namedProjects.add(p.projectName.toLowerCase());
+      }
+      rollingSeen.push(p.id);
+    }
+    assert.ok(techCount <= 1, `Too many technical questions in round ${round}: ${techCount}`);
+    assert.equal(
+      namedProjects.size,
+      namedProjectSlots,
+      `Duplicate named project in round ${round}`,
+    );
+  }
+  assert.equal(
+    new Set(rollingSeen).size,
+    200,
+    '20 consecutive rounds (200 slots) should yield 200 distinct questions with zero repeats',
+  );
 
   const app = await createApp({ enableVite: false });
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {

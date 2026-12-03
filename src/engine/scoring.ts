@@ -18,7 +18,7 @@ export function getPerformanceTier(score: number): PerformanceTier {
   if (score >= 900) {
     return {
       label: 'Sui Expert',
-      summary: 'Sharp command of Sui architecture, Move semantics, and ecosystem fundamentals.',
+      summary: 'Strong command of the Sui ecosystem, key projects, and everyday concepts.',
     };
   }
   if (score >= 700) {

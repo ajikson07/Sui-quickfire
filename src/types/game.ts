@@ -3,17 +3,11 @@ export type OptionLabel = 'A' | 'B' | 'C';
 export type Difficulty = 'Beginner' | 'Intermediate' | 'Advanced';
 
 export type CoreQuestionCategory =
-  | 'Sui fundamentals'
-  | 'Technology and architecture'
-  | 'Developer ecosystem'
-  | 'DeFi and financial applications'
-  | 'Infrastructure and Sui Stack'
-  | 'Gaming and entertainment'
-  | 'NFTs, digital assets and marketplaces'
-  | 'Wallets, identity and payments'
-  | 'AI and emerging technologies'
-  | 'Ecosystem projects and builders'
-  | 'Ecosystem developments';
+  | 'Sui fundamentals and everyday ecosystem knowledge'
+  | 'Sui projects, products and applications'
+  | 'Everyday usage, DeFi and digital assets'
+  | 'Community, culture and ecosystem developments'
+  | 'Technical knowledge';
 
 /**
  * Expandable category type supporting core categories and future additions.
@@ -39,6 +33,7 @@ export interface Question {
   retiredReason?: string;
   reviewedBy?: string;
   tags?: string[];
+  auditOrigin?: 'kept' | 'rewritten' | 'replaced' | 'new';
 }
 
 /**

@@ -229,7 +229,7 @@ export function HomeScreen({
         </h1>
 
         <p className="mt-3.5 max-w-lg text-sm sm:text-base text-slate-300/90 leading-relaxed">
-          Precision knowledge competition for the Sui ecosystem across {questionBankCount} source-verified challenges and 11 categories. Up to 1,000 points per round.
+          Fast ecosystem knowledge challenge across {questionBankCount} source-verified Sui questions and 5 community-first categories. Up to 1,000 points per round.
         </p>
 
         {/* Compact Mechanics Composition: 10 QUESTIONS · 3 OPTIONS · 5 SECONDS */}

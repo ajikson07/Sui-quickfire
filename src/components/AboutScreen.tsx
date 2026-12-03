@@ -22,7 +22,7 @@ export function AboutScreen({
               About SUI QUICKFIRE
             </h1>
             <p className="mt-1.5 text-sm sm:text-base text-slate-300 leading-relaxed">
-              A Sui-exclusive speed knowledge competition built for builders, validators, DeFi users, and community members.
+              A Sui-exclusive speed knowledge competition built for the wider Sui community, holders, collectors, DeFi users, and builders.
             </p>
           </div>
         </div>
@@ -30,10 +30,10 @@ export function AboutScreen({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-sm text-slate-300 leading-relaxed">
           <div>
             <h2 className="font-display text-lg font-bold text-slate-100">
-              100% Sui-Focused Curriculum
+              100% Sui Ecosystem Curriculum
             </h2>
             <p className="mt-2 text-slate-400">
-              Every question in the {questionBankCount}-question bank spans 11 Sui ecosystem categories—covering fundamentals, Move 2024, Mysticeti, DeFi protocols, the Sui Stack (Walrus, Seal, Nautilus, Enoki, SuiNS), gaming, NFTs, wallets, AI agents, builders, and upgrades—with progressive difficulty and primary source citations.
+              Every question in the {questionBankCount}-question bank spans 5 balanced categories—covering Sui fundamentals, ecosystem projects &amp; apps (Walrus, DeepBook, Cetus, Suilend, NAVI, Scallop, Bluefin, SuiNS, Seal, and more), everyday DeFi &amp; digital assets, community developments, and accessible technical knowledge—with source citations on every round.
             </p>
           </div>
 

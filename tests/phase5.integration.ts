@@ -60,7 +60,7 @@ function makeDummyResult() {
   const records: AnswerRecord[] = Array.from({ length: 10 }, (_, idx) => ({
     questionId: `q-${idx + 1}`,
     questionText: `Question ${idx + 1}`,
-    category: 'Sui fundamentals',
+    category: 'Sui fundamentals and everyday ecosystem knowledge',
     subcategory: 'Core',
     difficulty: 'Beginner',
     selectedLabel: idx < 8 ? 'A' : 'B',

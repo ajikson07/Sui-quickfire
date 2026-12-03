@@ -14,7 +14,7 @@ export interface GameHistoryRepository {
   clearHistory(): void;
 }
 
-export const QUESTION_BANK_VERSION = 'v3.0-310q';
+export const QUESTION_BANK_VERSION = 'v4.0-300q';
 
 export function toStoredSummary(
   result: RoundResult,

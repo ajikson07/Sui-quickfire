@@ -35,11 +35,13 @@ import {
   createActiveGameSession,
   createChallenge,
   declineChallenge,
+  deletePlayerAvatar,
   getActiveGameSession,
   getChallengeDetailForViewer,
   getInvitePreview,
   getLeaderboard,
   getOrCreatePlayerInvite,
+  getPlayerAvatarById,
   getPlayerBySessionToken,
   getPlayerGameDetail,
   getPlayerProfile,
@@ -48,7 +50,9 @@ import {
   listPlayerChallenges,
   listPlayerGames,
   startChallengeAttempt,
+  updateChallengeSchedule,
   updatePlayerCustomProfile,
+  upsertPlayerAvatar,
 } from './db.ts';
 import { createRateLimiter } from './rateLimit.ts';
 
@@ -111,6 +115,196 @@ function isValidIsoTimestamp(value: unknown): value is string {
   // Reject timestamps more than 5 minutes in the future
   if (parsed > Date.now() + 1000 * 60 * 5) return false;
   return true;
+}
+
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024; // 2 MB
+const MIN_AVATAR_DIMENSION = 32;
+const MAX_AVATAR_DIMENSION = 2048;
+
+export function validateUploadedAvatarBuffer(
+  buffer: Buffer,
+  declaredMimeType?: string,
+):
+  | {
+      ok: true;
+      mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+      width: number;
+      height: number;
+    }
+  | { ok: false; error: string } {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 24) {
+    return { ok: false, error: 'Uploaded file is empty or too small.' };
+  }
+  if (buffer.length > MAX_AVATAR_BYTES) {
+    return {
+      ok: false,
+      error: 'Profile photo must be 2 MB or smaller.',
+    };
+  }
+
+  // Reject HTML/SVG/text masquerading as images
+  const headText = buffer.subarray(0, 64).toString('utf8').trimStart().toLowerCase();
+  if (
+    headText.startsWith('<svg') ||
+    headText.startsWith('<?xml') ||
+    headText.startsWith('<html') ||
+    headText.startsWith('<!doctype')
+  ) {
+    return {
+      ok: false,
+      error: 'SVG and HTML uploads are not allowed. Use PNG, JPEG, or WebP.',
+    };
+  }
+
+  let detectedMime: 'image/jpeg' | 'image/png' | 'image/webp' | null = null;
+  let width = 0;
+  let height = 0;
+
+  // 1. PNG: 89 50 4E 47 0D 0A 1A 0A + IHDR
+  if (
+    buffer.length >= 24 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a &&
+    buffer.subarray(12, 16).toString('ascii') === 'IHDR'
+  ) {
+    detectedMime = 'image/png';
+    width = buffer.readUInt32BE(16);
+    height = buffer.readUInt32BE(20);
+  } else if (
+    // 2. JPEG: FF D8 FF
+    buffer.length >= 24 &&
+    buffer[0] === 0xff &&
+    buffer[1] === 0xd8 &&
+    buffer[2] === 0xff
+  ) {
+    detectedMime = 'image/jpeg';
+    let offset = 2;
+    while (offset + 4 < buffer.length) {
+      if (buffer[offset] !== 0xff) {
+        offset += 1;
+        continue;
+      }
+      while (offset < buffer.length && buffer[offset] === 0xff) {
+        offset += 1;
+      }
+      if (offset >= buffer.length) break;
+      const marker = buffer[offset];
+      offset += 1;
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x00 || (marker >= 0xd0 && marker <= 0xd7)) {
+        continue;
+      }
+      if (offset + 2 > buffer.length) break;
+      const segmentLength = buffer.readUInt16BE(offset);
+      if (segmentLength < 2 || offset + segmentLength > buffer.length) break;
+      const isSofMarker =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf);
+      if (isSofMarker && segmentLength >= 7 && offset + 7 <= buffer.length) {
+        height = buffer.readUInt16BE(offset + 3);
+        width = buffer.readUInt16BE(offset + 5);
+        break;
+      }
+      offset += segmentLength;
+    }
+  } else if (
+    // 3. WebP: RIFF....WEBP
+    buffer.length >= 30 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    detectedMime = 'image/webp';
+    const chunkHeader = buffer.subarray(12, 16).toString('ascii');
+    if (chunkHeader === 'VP8 ' && buffer.length >= 30) {
+      const startCode =
+        buffer[23] === 0x9d && buffer[24] === 0x01 && buffer[25] === 0x2a;
+      if (startCode) {
+        width = buffer.readUInt16LE(26) & 0x3fff;
+        height = buffer.readUInt16LE(28) & 0x3fff;
+      }
+    } else if (chunkHeader === 'VP8L' && buffer.length >= 25 && buffer[20] === 0x2f) {
+      const bits = buffer.readUInt32LE(21);
+      width = (bits & 0x3fff) + 1;
+      height = ((bits >> 14) & 0x3fff) + 1;
+    } else if (chunkHeader === 'VP8X' && buffer.length >= 30) {
+      width = 1 + buffer[24] + (buffer[25] << 8) + (buffer[26] << 16);
+      height = 1 + buffer[27] + (buffer[28] << 8) + (buffer[29] << 16);
+    }
+  }
+
+  if (!detectedMime) {
+    return {
+      ok: false,
+      error: 'Unsupported or corrupted image file. Please upload a valid PNG, JPEG, or WebP photo.',
+    };
+  }
+
+  if (declaredMimeType) {
+    const rawDeclared = declaredMimeType.split(';')[0].trim().toLowerCase();
+    const cleanDeclared =
+      rawDeclared === 'image/jpg' || rawDeclared === 'image/pjpeg'
+        ? 'image/jpeg'
+        : rawDeclared;
+    if (
+      cleanDeclared &&
+      cleanDeclared !== 'application/octet-stream' &&
+      cleanDeclared !== detectedMime
+    ) {
+      return {
+        ok: false,
+        error: 'Uploaded image content does not match the declared file type.',
+      };
+    }
+  }
+
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < MIN_AVATAR_DIMENSION ||
+    height < MIN_AVATAR_DIMENSION ||
+    width > MAX_AVATAR_DIMENSION ||
+    height > MAX_AVATAR_DIMENSION
+  ) {
+    return {
+      ok: false,
+      error: `Image dimensions must be between ${MIN_AVATAR_DIMENSION}×${MIN_AVATAR_DIMENSION} and ${MAX_AVATAR_DIMENSION}×${MAX_AVATAR_DIMENSION} pixels.`,
+    };
+  }
+
+  return { ok: true, mimeType: detectedMime, width, height };
+}
+
+function sanitizeScheduledAt(raw: unknown):
+  | { ok: true; value: string | null }
+  | { ok: false; error: string } {
+  if (raw === null || raw === undefined || raw === '') {
+    return { ok: true, value: null };
+  }
+  if (typeof raw !== 'string' || raw.length > 64) {
+    return { ok: false, error: 'Scheduled match time must be an ISO timestamp.' };
+  }
+  const parsed = Date.parse(raw);
+  if (!Number.isFinite(parsed)) {
+    return { ok: false, error: 'Invalid scheduled match date/time.' };
+  }
+  const now = Date.now();
+  if (parsed < now - 1000 * 60 * 5) {
+    return { ok: false, error: 'Scheduled match time cannot be in the past.' };
+  }
+  if (parsed > now + 1000 * 60 * 60 * 24 * 14) {
+    return {
+      ok: false,
+      error: 'Scheduled match time must be within the next 14 days.',
+    };
+  }
+  return { ok: true, value: new Date(parsed).toISOString() };
 }
 
 function validateSubmittedAnswers(
@@ -383,9 +577,17 @@ export function createGamesRouter(): Router {
         'id',
         'discordUserId',
         'discord_user_id',
+        'suiAddress',
+        'sui_address',
+        'zkLoginLinked',
+        'discordLinked',
+        'zklogin_sub_hash',
+        'primary_auth_method',
         'highestScore',
         'averageScore',
         'totalGamesPlayed',
+        'onChainConfirmedGames',
+        'offChainVerifiedGames',
         'stats',
         'score',
       ];
@@ -419,6 +621,12 @@ export function createGamesRouter(): Router {
         res.status(400).json({ error: 'Invalid avatar preset selection.' });
         return;
       }
+      if (requestedPreset === 'custom' && !player.avatarUrl) {
+        res.status(400).json({
+          error: 'Upload a profile picture before selecting custom photo.',
+        });
+        return;
+      }
 
       const updated = updatePlayerCustomProfile(player.id, {
         customDisplayName: nameCheck.value,
@@ -426,6 +634,102 @@ export function createGamesRouter(): Router {
       });
 
       res.json({ player: updated });
+    },
+  );
+
+  // Upload or replace circular profile picture (JPEG, PNG, WebP up to 2 MB)
+  router.post(
+    '/api/player/avatar',
+    gameWriteLimiter,
+    requireAuth,
+    (req: AuthenticatedRequest, res, next) => {
+      express.raw({
+        type: [
+          'image/jpeg',
+          'image/jpg',
+          'image/pjpeg',
+          'image/png',
+          'image/webp',
+          'application/octet-stream',
+        ],
+        limit: '2mb',
+      })(req, res, (err) => {
+        if (!err) {
+          next();
+          return;
+        }
+        const typedErr = err as Error & { type?: string; status?: number };
+        if (typedErr?.type === 'entity.too.large' || typedErr?.status === 413) {
+          res.status(413).json({
+            error: 'Profile photo must be 2 MB or smaller.',
+          });
+          return;
+        }
+        next(err);
+      });
+    },
+    (req: AuthenticatedRequest, res) => {
+      const player = req.player!;
+      if (!Buffer.isBuffer(req.body)) {
+        res.status(400).json({
+          error:
+            'Send raw binary image data with Content-Type image/png, image/jpeg, or image/webp.',
+        });
+        return;
+      }
+
+      const validated = validateUploadedAvatarBuffer(
+        req.body,
+        typeof req.headers['content-type'] === 'string'
+          ? req.headers['content-type']
+          : undefined,
+      );
+      if (!validated.ok) {
+        res.status(400).json({ error: validated.error });
+        return;
+      }
+
+      const updated = upsertPlayerAvatar({
+        playerId: player.id,
+        mimeType: validated.mimeType,
+        width: validated.width,
+        height: validated.height,
+        data: new Uint8Array(req.body),
+      });
+
+      res.status(200).json({
+        player: updated,
+        avatarUrl: updated?.avatarUrl ?? null,
+      });
+    },
+  );
+
+  router.delete(
+    '/api/player/avatar',
+    gameWriteLimiter,
+    requireAuth,
+    (req: AuthenticatedRequest, res) => {
+      const player = req.player!;
+      const updated = deletePlayerAvatar(player.id);
+      res.json({ player: updated });
+    },
+  );
+
+  router.get(
+    '/api/avatars/custom/:avatarId',
+    avatarProxyLimiter,
+    (req, res) => {
+      const avatarId = String(req.params.avatarId || '').trim();
+      const avatar = getPlayerAvatarById(avatarId);
+      if (!avatar) {
+        res.status(404).json({ error: 'Profile image not found.' });
+        return;
+      }
+      res.setHeader('Content-Type', avatar.mimeType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.send(Buffer.from(avatar.data));
     },
   );
 
@@ -611,6 +915,12 @@ export function createGamesRouter(): Router {
     requireAuth,
     (req: AuthenticatedRequest, res) => {
       const player = req.player!;
+      const scheduleCheck = sanitizeScheduledAt(req.body?.scheduledAt);
+      if (!scheduleCheck.ok) {
+        res.status(400).json({ error: scheduleCheck.error });
+        return;
+      }
+
       const activePool = getActiveQuestionPool(SUI_QUESTION_BANK);
       const presentedQuestions = selectRoundQuestions(
         activePool,
@@ -621,9 +931,53 @@ export function createGamesRouter(): Router {
         creatorPlayerId: player.id,
         presentedQuestions,
         questionBankVersion: QUESTION_BANK_VERSION,
+        scheduledAtIso: scheduleCheck.value,
       });
 
       res.status(201).json({ challenge });
+    },
+  );
+
+  router.patch(
+    '/api/challenges/:challengeId/schedule',
+    gameWriteLimiter,
+    requireAuth,
+    (req: AuthenticatedRequest, res) => {
+      const player = req.player!;
+      const challengeId = String(req.params.challengeId || '').trim();
+      if (!challengeId || challengeId.length > 64) {
+        res.status(400).json({ error: 'Invalid challenge ID.' });
+        return;
+      }
+      const scheduleCheck = sanitizeScheduledAt(req.body?.scheduledAt);
+      if (!scheduleCheck.ok) {
+        res.status(400).json({ error: scheduleCheck.error });
+        return;
+      }
+
+      const outcome = updateChallengeSchedule(
+        challengeId,
+        player.id,
+        scheduleCheck.value,
+      );
+      if (!outcome.ok) {
+        if (outcome.reason === 'not_found') {
+          res.status(404).json({ error: 'Challenge not found.' });
+          return;
+        }
+        if (outcome.reason === 'forbidden') {
+          res.status(403).json({
+            error: 'Only the challenge creator can update the scheduled time.',
+          });
+          return;
+        }
+        res.status(409).json({
+          error: 'Schedule can only be updated while the challenge is pending or accepted.',
+        });
+        return;
+      }
+
+      res.json({ challenge: outcome.challenge });
     },
   );
 

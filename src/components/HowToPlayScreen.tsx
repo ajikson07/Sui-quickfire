@@ -1,4 +1,5 @@
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight, BookOpen } from 'lucide-react';
+import { PageHeader, StatBar, SurfacePanel } from './ui/QuickfireUI';
 
 interface HowToPlayScreenProps {
   onStartGame: () => void;
@@ -51,11 +52,11 @@ const RULES = [
 ];
 
 const TIERS = [
-  { range: '1,000', label: 'Sui Master' },
-  { range: '900', label: 'Sui Expert' },
-  { range: '700 – 800', label: 'Sui Knowledgeable' },
-  { range: '400 – 600', label: 'Getting Familiar' },
-  { range: '0 – 300', label: 'Sui Beginner' },
+  { range: '1,000', label: 'Sui Master', color: 'text-[#4DA2FF]' },
+  { range: '900', label: 'Sui Expert', color: 'text-emerald-400' },
+  { range: '700 – 800', label: 'Sui Knowledgeable', color: 'text-sky-300' },
+  { range: '400 – 600', label: 'Getting Familiar', color: 'text-amber-300' },
+  { range: '0 – 300', label: 'Sui Beginner', color: 'text-slate-300' },
 ];
 
 export function HowToPlayScreen({
@@ -63,27 +64,58 @@ export function HowToPlayScreen({
   onGoHome,
 }: HowToPlayScreenProps) {
   return (
-    <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:px-6 sm:py-12">
-      <section className="rounded-3xl border border-white/[0.08] bg-gradient-to-b from-[#0A1428] to-[#060C1A] p-6 sm:p-8 shadow-[0_20px_56px_rgba(0,0,0,0.45)]">
-        <div className="border-b border-white/[0.08] pb-5">
-          <h1 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-50">
-            How to Play
-          </h1>
-          <p className="mt-2 text-sm sm:text-base text-slate-300">
-            Three options. Five seconds. Ten questions. Everything you need to know before the clock starts.
-          </p>
-        </div>
+    <main className="qf-animate-enter mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 sm:py-10">
+      <SurfacePanel accent className="space-y-6">
+        <PageHeader
+          kickerIcon={<BookOpen className="h-3.5 w-3.5 shrink-0" />}
+          kickerText="ARENA RULES & SCORING"
+          title="How to Play"
+          description="Three options. Five seconds. Ten questions. Everything you need to know before the clock starts."
+          actions={
+            <button
+              type="button"
+              onClick={onStartGame}
+              className="inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#4DA2FF] to-[#38BDF8] px-6 text-sm font-extrabold tracking-wide text-[#030712] shadow-[0_8px_24px_rgba(77,162,255,0.28)] hover:brightness-110 transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-200"
+            >
+              <span>START QUICKFIRE</span>
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          }
+        />
 
-        <ol className="mt-6 divide-y divide-white/[0.07]">
+        <StatBar
+          columnsClassName="grid-cols-3"
+          items={[
+            {
+              label: 'Questions',
+              value: '10',
+              sublabel: 'per round',
+              valueClassName: 'text-[#4DA2FF]',
+            },
+            {
+              label: 'Choices',
+              value: 'A · B · C',
+              sublabel: 'shuffled options',
+            },
+            {
+              label: 'Timer',
+              value: '5.0s',
+              sublabel: 'per question',
+              valueClassName: 'text-sky-300',
+            },
+          ]}
+        />
+
+        <ol className="divide-y divide-white/[0.08] rounded-2xl border border-white/[0.08] bg-[#040915]/80 px-5 sm:px-6">
           {RULES.map((rule) => (
             <li
               key={rule.step}
-              className="flex items-start gap-4 py-4 first:pt-1 last:pb-1"
+              className="flex items-start gap-4 py-4 sm:py-5"
             >
               <span className="font-mono text-sm font-bold text-[#4DA2FF] tabular-nums pt-0.5 shrink-0">
                 {rule.step}.
               </span>
-              <div>
+              <div className="min-w-0">
                 <h2 className="text-base font-semibold text-slate-100">
                   {rule.title}
                 </h2>
@@ -96,35 +128,31 @@ export function HowToPlayScreen({
         </ol>
 
         {/* Scoring Tiers */}
-        <div className="mt-8 border-t border-white/[0.08] pt-6">
-          <h2 className="font-display text-lg font-bold text-slate-100">
-            Round Performance Ranks
-          </h2>
-          <p className="mt-1 text-xs text-slate-400">
-            Game ranks awarded based on total points out of 1,000. Response speed is tracked separately.
-          </p>
-          <div className="mt-4 grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-            {TIERS.map((tier) => (
-              <div
-                key={tier.label}
-                className="rounded-2xl border border-white/[0.07] bg-[#040812]/80 px-3 py-3"
-              >
-                <div className="font-mono text-sm font-bold text-[#4DA2FF] tabular-nums">
-                  {tier.range}
-                </div>
-                <div className="mt-1 text-xs font-medium text-slate-200">
-                  {tier.label}
-                </div>
-              </div>
-            ))}
+        <div className="space-y-3 pt-2">
+          <div>
+            <h2 className="font-display text-lg font-bold text-slate-100">
+              Round Performance Ranks
+            </h2>
+            <p className="mt-1 text-xs text-slate-400">
+              Game ranks awarded based on total points out of 1,000. Response speed is tracked separately.
+            </p>
           </div>
+          <StatBar
+            columnsClassName="grid-cols-2 sm:grid-cols-5"
+            items={TIERS.map((tier) => ({
+              label: tier.label,
+              value: tier.range,
+              sublabel: 'points',
+              valueClassName: tier.color,
+            }))}
+          />
         </div>
 
-        <div className="mt-8 flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3 pt-2">
           <button
             type="button"
             onClick={onStartGame}
-            className="inline-flex h-12 cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#4DA2FF] to-[#38BDF8] px-6 text-sm font-extrabold tracking-wide text-[#040812] shadow-[0_8px_24px_rgba(77,162,255,0.28)] hover:brightness-110 transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-200"
+            className="inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#4DA2FF] to-[#38BDF8] px-6 text-sm font-extrabold tracking-wide text-[#030712] shadow-[0_8px_24px_rgba(77,162,255,0.28)] hover:brightness-110 transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-200"
           >
             <span>START QUICKFIRE</span>
             <ArrowRight className="h-4 w-4" />
@@ -133,12 +161,12 @@ export function HowToPlayScreen({
           <button
             type="button"
             onClick={onGoHome}
-            className="inline-flex h-12 cursor-pointer items-center justify-center rounded-xl border border-white/[0.09] bg-[#040812]/80 px-5 text-sm font-semibold text-slate-300 hover:border-white/[0.2] hover:text-slate-100 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4DA2FF]"
+            className="inline-flex min-h-[48px] cursor-pointer items-center justify-center rounded-xl border border-white/[0.1] bg-[#040915]/85 px-5 text-sm font-semibold text-slate-200 hover:border-white/[0.22] hover:text-white transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4DA2FF]"
           >
             Back to Home
           </button>
         </div>
-      </section>
+      </SurfacePanel>
     </main>
   );
 }

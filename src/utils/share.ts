@@ -10,6 +10,8 @@ export interface RenderResultCardOptions {
   playerName?: string;
   discordUsername?: string | null;
   discordAvatarUrl?: string | null;
+  avatarUrl?: string | null;
+  suiAddress?: string | null;
   customAvatarPreset?: AvatarPresetId;
   shareUrl?: string;
 }
@@ -269,6 +271,14 @@ export function cardOptionsFromPlayer(
       overrides?.discordAvatarUrl !== undefined
         ? overrides.discordAvatarUrl
         : player?.discordAvatarUrl ?? null,
+    avatarUrl:
+      overrides?.avatarUrl !== undefined
+        ? overrides.avatarUrl
+        : player?.avatarUrl ?? null,
+    suiAddress:
+      overrides?.suiAddress !== undefined
+        ? overrides.suiAddress
+        : player?.suiAddress ?? null,
     customAvatarPreset:
       overrides?.customAvatarPreset ?? player?.customAvatarPreset ?? 'discord',
     shareUrl: overrides?.shareUrl,
@@ -308,9 +318,11 @@ export async function renderResultCardPng(
   }
 
   const sameOriginAvatarUrl =
-    options.customAvatarPreset === 'discord' || !options.customAvatarPreset
-      ? resolveSameOriginDiscordAvatarUrl(options.discordAvatarUrl)
-      : null;
+    options.customAvatarPreset === 'custom' && options.avatarUrl
+      ? options.avatarUrl
+      : options.customAvatarPreset === 'discord' || !options.customAvatarPreset
+        ? resolveSameOriginDiscordAvatarUrl(options.discordAvatarUrl)
+        : null;
 
   const [logoImg, avatarImg] = await Promise.all([
     loadImageSafe(GAME_LOGO_URL),
@@ -439,15 +451,22 @@ export async function renderResultCardPng(
   ctx.lineTo(width - 88, 176);
   ctx.stroke();
 
-  // 6. Player Identity Strip (Discord display name + avatar when available)
+  // 6. Player Identity Strip (Discord or zkLogin Sui identity)
   const trimmedName = options.playerName?.trim() || '';
   const trimmedHandle = options.discordUsername?.trim() || '';
+  const trimmedSui = options.suiAddress?.trim() || '';
+  const shortSui =
+    trimmedSui.length > 15
+      ? `${trimmedSui.slice(0, 6)}...${trimmedSui.slice(-8)}`
+      : trimmedSui;
   const displayLabel = trimmedName
     ? trimmedName.slice(0, 28)
-    : 'SUI QUICKFIRE PLAYER';
+    : shortSui || 'SUI QUICKFIRE PLAYER';
   const subLabel = trimmedHandle
     ? `@${trimmedHandle} · OFFICIAL RESULT`
-    : 'MY ROUND RESULT';
+    : shortSui
+      ? `${shortSui} · OFFICIAL RESULT`
+      : 'MY ROUND RESULT';
 
   const identityBoxX = 180;
   const identityBoxY = 204;
@@ -470,8 +489,15 @@ export async function renderResultCardPng(
     ctx.beginPath();
     ctx.arc(avatarCx, avatarCy, avatarRadius, 0, Math.PI * 2);
     ctx.clip();
+    const minSide = Math.min(avatarImg.width, avatarImg.height);
+    const sx = (avatarImg.width - minSide) / 2;
+    const sy = (avatarImg.height - minSide) / 2;
     ctx.drawImage(
       avatarImg,
+      sx,
+      sy,
+      minSide,
+      minSide,
       avatarCx - avatarRadius,
       avatarCy - avatarRadius,
       avatarRadius * 2,

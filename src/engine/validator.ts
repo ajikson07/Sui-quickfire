@@ -6,8 +6,9 @@ import type {
   Question,
 } from '../types/game.ts';
 import { QUESTION_DURATION_MS } from './countdown.ts';
+import { POINTS_PER_CORRECT } from './scoring.ts';
 
-export const POINTS_PER_CORRECT = 100;
+export { POINTS_PER_CORRECT };
 
 export interface AnswerSubmission {
   presentedQuestion: PresentedQuestion;

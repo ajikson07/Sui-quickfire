@@ -132,7 +132,8 @@ export type AvatarPresetId =
   | 'mysticeti_wave'
   | 'move_spark'
   | 'validator_node'
-  | 'deepbook_pulse';
+  | 'deepbook_pulse'
+  | 'custom';
 
 export type GameRecordOrigin = 'guest' | 'authenticated' | 'migrated_guest';
 
@@ -140,6 +141,14 @@ export type ScoreVerificationStatus =
   | 'local_guest'
   | 'verified_server'
   | 'unverified_migrated';
+
+export type OnChainRecordStatus =
+  | 'not_eligible'
+  | 'pending'
+  | 'recording'
+  | 'confirmed'
+  | 'delayed'
+  | 'failed';
 
 export interface PlayerStats {
   totalGamesPlayed: number;
@@ -151,6 +160,8 @@ export interface PlayerStats {
   verifiedGamesPlayed: number;
   verifiedTotalPoints: number;
   migratedGamesPlayed: number;
+  onChainConfirmedGames: number;
+  offChainVerifiedGames: number;
   globalRank: number | null;
   globalTotalPlayers: number;
   weeklyRank: number | null;
@@ -163,12 +174,16 @@ export interface PlayerStats {
 
 export interface PlayerProfile {
   id: string;
-  discordUserId: string;
-  discordUsername: string;
-  discordDisplayName: string;
+  discordUserId: string | null;
+  discordUsername: string | null;
+  discordDisplayName: string | null;
   discordAvatarUrl: string | null;
+  suiAddress: string | null;
+  zkLoginLinked: boolean;
+  discordLinked: boolean;
   customDisplayName: string | null;
   customAvatarPreset: AvatarPresetId;
+  avatarUrl?: string | null;
   effectiveDisplayName: string;
   discordServerVerified: boolean;
   createdAt: string;
@@ -195,6 +210,12 @@ export interface PersistedGameSummary {
   verificationStatus: ScoreVerificationStatus;
   clientRecordId: string | null;
   challengeId?: string | null;
+  suiAddress?: string | null;
+  onChainRoundId?: string | null;
+  onChainStatus: OnChainRecordStatus;
+  onChainTxDigest?: string | null;
+  onChainError?: string | null;
+  onChainVerifiedAt?: string | null;
 }
 
 export interface PersistedGameDetail extends PersistedGameSummary {
@@ -228,13 +249,17 @@ export interface UtcWeekWindow {
 export interface LeaderboardEntry {
   rank: number;
   playerId: string;
-  discordUsername: string;
-  discordDisplayName: string;
+  discordUsername: string | null;
+  discordDisplayName: string | null;
+  suiAddress: string | null;
   effectiveDisplayName: string;
   discordAvatarUrl: string | null;
+  avatarUrl?: string | null;
   customAvatarPreset: AvatarPresetId;
   totalPoints: number;
   completedGames: number;
+  onChainGames: number;
+  offChainGames: number;
   averageScore: number;
   bestScore: number;
   overallAccuracy: number;
@@ -259,10 +284,12 @@ export type ChallengeStatus =
 
 export interface PublicPlayerIdentity {
   playerId: string;
-  discordUsername: string;
-  discordDisplayName: string;
+  discordUsername: string | null;
+  discordDisplayName: string | null;
+  suiAddress?: string | null;
   effectiveDisplayName: string;
   discordAvatarUrl: string | null;
+  avatarUrl?: string | null;
   customAvatarPreset: AvatarPresetId;
 }
 
@@ -315,6 +342,7 @@ export interface ChallengeSummary {
   questionCount: number;
   createdAt: string;
   acceptedAt: string | null;
+  scheduledAt?: string | null;
   completedAt: string | null;
   expiresAt: string;
   creator: PublicPlayerIdentity;
@@ -346,6 +374,242 @@ export interface PlayerInviteSummary {
   invitePath: string;
   joinedPlayersCount: number;
   recentJoined: PublicPlayerIdentity[];
+}
+
+export type RoundMode = 'solo_practice' | 'solo_ranked' | 'challenge';
+
+export interface VerifierPresentedOption {
+  label: OptionLabel;
+  text: string;
+}
+
+export interface VerifierRoundQuestion {
+  id: string;
+  question: string;
+  category: QuestionCategory;
+  subcategory: string;
+  difficulty: Difficulty;
+  projectName?: string;
+  options: [
+    VerifierPresentedOption,
+    VerifierPresentedOption,
+    VerifierPresentedOption,
+  ];
+}
+
+export interface RoundAnswerSubmission {
+  questionId: string;
+  selectedLabel: OptionLabel | null;
+  elapsedMs: number;
+}
+
+export interface IssuedVerifierRound {
+  roundToken: string;
+  roundId: string;
+  mode: RoundMode;
+  bankVersion: string;
+  issuedAtMs: number;
+  expiresAtMs: number;
+  roundConfig: {
+    questionsCount: number;
+    questionDurationMs: number;
+    pointsPerCorrect: number;
+  };
+  playerAddress: string | null;
+  challengeId: string | null;
+  questionIdsDigestHex: string | null;
+  questions: VerifierRoundQuestion[];
+}
+
+export interface RoundAttestationPayload {
+  kind: 'RoundAttestation';
+  configId: string;
+  verifierPubkeyHex: string;
+  bcsHex: string;
+  signatureHex: string;
+  payload: {
+    roundIdHex: string;
+    player: string;
+    score: number;
+    correctCount: number;
+    accuracyPct: number;
+    totalTimeMs: number;
+    bankVersionHex: string;
+    answersDigestHex: string;
+    issuedAtMs: number;
+  };
+}
+
+export interface ChallengeScoreAttestationPayload {
+  kind: 'ChallengeScoreAttestation';
+  configId: string;
+  challengeId: string;
+  verifierPubkeyHex: string;
+  bcsHex: string;
+  signatureHex: string;
+  payload: {
+    challengeId: string;
+    roundIdHex: string;
+    player: string;
+    questionIdsDigestHex: string;
+    score: number;
+    correctCount: number;
+    accuracyPct: number;
+    totalTimeMs: number;
+    answersDigestHex: string;
+    issuedAtMs: number;
+  };
+}
+
+export interface DiscordLinkAttestationPayload {
+  kind: 'DiscordLinkAttestation';
+  configId: string;
+  verifierPubkeyHex: string;
+  bcsHex: string;
+  signatureHex: string;
+  payload: {
+    player: string;
+    discordIdHashHex: string;
+    discordHandle: string;
+    discordAvatarHash: string;
+    issuedAtMs: number;
+  };
+}
+
+export type AnyRoundAttestation =
+  | RoundAttestationPayload
+  | ChallengeScoreAttestationPayload;
+
+export interface ZkLoginSessionState {
+  authenticated: boolean;
+  suiAddress: string | null;
+  userSalt?: string | null;
+  maxEpoch: number | null;
+  expiresAtMs: number | null;
+}
+
+export interface SuiNetworkStatus {
+  network: 'testnet';
+  packageId: string;
+  gameConfigId: string;
+  leaderboardId: string;
+  clockId: string;
+  chainIdentifier: string | null;
+  epochId: number | null;
+  referenceGasPrice: string | null;
+  verifierPubkeyHex: string;
+  onChainVerifierPubkeyHex: string | null;
+  verifierKeyMatchesOnChain: boolean;
+  ephemeralVerifierKeys: boolean;
+  attestationTtlMs: number;
+  registeredPlayersCount: number;
+  usedRoundsCount: number;
+  bankVersion: string;
+  totalQuestionsCount: number;
+  activeApprovedCount: number;
+  zkLogin: {
+    googleConfigured: boolean;
+    proverConfigured: boolean;
+    hasPersistentSaltSecret: boolean;
+  };
+}
+
+export interface OnChainPlayerProfile {
+  profileId: string;
+  owner: string;
+  displayName: string;
+  avatarPreset: AvatarPresetId;
+  rawAvatarPreset: string;
+  discordHandle: string | null;
+  totalPoints: number;
+  gamesPlayed: number;
+  totalCorrect: number;
+  bestScore: number;
+  averageScore: number;
+  overallAccuracy: number;
+  firstCompletedMs: number;
+  weeklyEpoch: number;
+  weeklyPoints: number;
+  weeklyGames: number;
+  weeklyBest: number;
+  weeklyAverageScore: number;
+  achievementsMask: number;
+  unlockedAchievements: string[];
+  createdAtMs: number;
+}
+
+export interface OnChainLeaderboardEntry {
+  rank: number;
+  player: string;
+  displayName: string;
+  avatarPreset: AvatarPresetId;
+  rawAvatarPreset: string;
+  avatarUrl?: string | null;
+  discordAvatarUrl?: string | null;
+  discordHandle: string | null;
+  totalPoints: number;
+  gamesPlayed: number;
+  totalCorrect: number;
+  averageScore: number;
+  bestScore: number;
+  overallAccuracy: number;
+  firstCompletedMs: number;
+  isCurrentPlayer: boolean;
+}
+
+export interface OnChainLeaderboardResponse {
+  scope: LeaderboardScope;
+  network: 'testnet';
+  leaderboardId: string;
+  weeklyEpoch: number;
+  currentUtcWeekEpoch: number;
+  weekWindow: UtcWeekWindow;
+  tieBreakRule: string;
+  totalRankedPlayers: number;
+  entries: OnChainLeaderboardEntry[];
+  myEntry: OnChainLeaderboardEntry | null;
+}
+
+export interface OnChainParticipantResult {
+  score: number;
+  correctCount: number;
+  accuracyPct: number;
+  totalTimeMs: number;
+  answersDigestHex: string;
+  completedAtMs: number;
+}
+
+export interface OnChainChallengeDetail {
+  challengeId: string;
+  creator: string;
+  creatorDisplayName: string | null;
+  creatorAvatarUrl?: string | null;
+  creatorDiscordAvatarUrl?: string | null;
+  creatorAvatarPreset?: AvatarPresetId;
+  targetOpponent: string | null;
+  opponent: string | null;
+  opponentDisplayName: string | null;
+  opponentAvatarUrl?: string | null;
+  opponentDiscordAvatarUrl?: string | null;
+  opponentAvatarPreset?: AvatarPresetId;
+  questionIds: string[];
+  questionIdsDigestHex: string;
+  bankVersion: string;
+  status: ChallengeStatus;
+  rawStatus: number;
+  createdAtMs: number;
+  expiresAtMs: number;
+  acceptedAtMs: number | null;
+  declinedAtMs: number | null;
+  completedAtMs: number | null;
+  creatorResult: OnChainParticipantResult | null;
+  opponentResult: OnChainParticipantResult | null;
+  winner: 'creator' | 'opponent' | 'tie' | null;
+  viewerRole: 'creator' | 'opponent' | 'prospective_opponent' | 'spectator';
+  canAccept: boolean;
+  canDecline: boolean;
+  canPlay: boolean;
+  canClaimWinBadge: boolean;
 }
 
 export type GameView =

@@ -16,6 +16,7 @@ import type {
   LeaderboardEntry,
   LeaderboardResponse,
   LeaderboardScope,
+  OnChainRecordStatus,
   OptionLabel,
   PerformanceLabel,
   PersistedGameDetail,
@@ -37,10 +38,21 @@ export const ALLOWED_AVATAR_PRESETS: readonly AvatarPresetId[] = [
   'move_spark',
   'validator_node',
   'deepbook_pulse',
+  'custom',
 ];
 
 export const LEADERBOARD_TIE_BREAK_RULE =
   'Ranked by Total Eligible Points (highest first), then Average Score, then Best Score, then earliest first verified completion.';
+
+export class AccountLinkConflictError extends Error {
+  status = 409;
+  code = 'ACCOUNT_LINK_CONFLICT';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'AccountLinkConflictError';
+  }
+}
 
 export interface DiscordUserIdentity {
   discordUserId: string;
@@ -63,13 +75,17 @@ export interface ActiveGameSessionRow {
 
 interface PlayerRow {
   id: string;
-  discord_user_id: string;
-  discord_username: string;
+  discord_user_id: string | null;
+  discord_username: string | null;
   discord_global_name: string | null;
   discord_avatar_hash: string | null;
   discord_avatar_url: string | null;
+  sui_address: string | null;
+  zklogin_sub_hash: string | null;
+  primary_auth_method: string;
   custom_display_name: string | null;
   custom_avatar_preset: string;
+  avatar_image_id?: string | null;
   discord_server_verified: number;
   created_at: string;
   last_login_at: string;
@@ -85,6 +101,8 @@ interface GameStatsRow {
   verified_games: number | null;
   verified_total_points: number | null;
   migrated_games: number | null;
+  on_chain_confirmed_games: number | null;
+  off_chain_verified_games: number | null;
 }
 
 interface GameSessionRow {
@@ -110,17 +128,28 @@ interface GameSessionRow {
   question_bank_version: string;
   record_origin: string;
   verification_status: string;
+  sui_address: string | null;
+  on_chain_round_id: string | null;
+  on_chain_status: string | null;
+  on_chain_tx_digest: string | null;
+  on_chain_error: string | null;
+  on_chain_verified_at: string | null;
+  on_chain_attestation_json?: string | null;
 }
 
 interface LeaderboardQueryRow {
   player_id: string;
-  discord_username: string;
+  discord_username: string | null;
   discord_global_name: string | null;
   discord_avatar_url: string | null;
+  sui_address: string | null;
   custom_display_name: string | null;
   custom_avatar_preset: string;
+  avatar_image_id?: string | null;
   total_points: number;
   completed_games: number;
+  on_chain_games: number;
+  off_chain_games: number;
   exact_average_score: number;
   best_score: number;
   total_correct: number;
@@ -140,6 +169,7 @@ interface ChallengeRow {
   status: string;
   created_at: string;
   accepted_at: string | null;
+  scheduled_at?: string | null;
   declined_at: string | null;
   completed_at: string | null;
   expires_at: string;
@@ -226,11 +256,14 @@ function initSchema(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS players (
       id TEXT PRIMARY KEY,
-      discord_user_id TEXT NOT NULL UNIQUE,
-      discord_username TEXT NOT NULL,
+      discord_user_id TEXT UNIQUE,
+      discord_username TEXT,
       discord_global_name TEXT,
       discord_avatar_hash TEXT,
       discord_avatar_url TEXT,
+      sui_address TEXT UNIQUE,
+      zklogin_sub_hash TEXT UNIQUE,
+      primary_auth_method TEXT NOT NULL DEFAULT 'discord',
       custom_display_name TEXT,
       custom_avatar_preset TEXT NOT NULL DEFAULT 'discord',
       discord_server_verified INTEGER NOT NULL DEFAULT 0,
@@ -305,6 +338,13 @@ function initSchema(db: DatabaseSync): void {
       question_bank_version TEXT NOT NULL,
       record_origin TEXT NOT NULL CHECK(record_origin IN ('authenticated', 'migrated_guest')),
       verification_status TEXT NOT NULL CHECK(verification_status IN ('verified_server', 'unverified_migrated')),
+      sui_address TEXT,
+      on_chain_round_id TEXT,
+      on_chain_status TEXT NOT NULL DEFAULT 'not_eligible',
+      on_chain_tx_digest TEXT,
+      on_chain_error TEXT,
+      on_chain_verified_at TEXT,
+      on_chain_attestation_json TEXT,
       season_key TEXT,
       created_at TEXT NOT NULL
     );
@@ -390,6 +430,91 @@ function initSchema(db: DatabaseSync): void {
 
     CREATE INDEX IF NOT EXISTS idx_invite_attributions_inviter
       ON invite_attributions(inviter_player_id, attributed_at DESC);
+
+    CREATE TABLE IF NOT EXISTS player_avatars (
+      id TEXT PRIMARY KEY,
+      player_id TEXT NOT NULL UNIQUE REFERENCES players(id) ON DELETE CASCADE,
+      mime_type TEXT NOT NULL,
+      byte_length INTEGER NOT NULL,
+      width INTEGER NOT NULL,
+      height INTEGER NOT NULL,
+      data BLOB NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_player_avatars_player
+      ON player_avatars(player_id);
+  `);
+
+  // Non-destructive players migration so zkLogin-only users need zero Discord credentials
+  const playerCols = getColumnNames(db, 'players');
+  if (!playerCols.has('sui_address')) {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.exec(`
+        CREATE TABLE players_migrated (
+          id TEXT PRIMARY KEY,
+          discord_user_id TEXT UNIQUE,
+          discord_username TEXT,
+          discord_global_name TEXT,
+          discord_avatar_hash TEXT,
+          discord_avatar_url TEXT,
+          sui_address TEXT UNIQUE,
+          zklogin_sub_hash TEXT UNIQUE,
+          primary_auth_method TEXT NOT NULL DEFAULT 'discord',
+          custom_display_name TEXT,
+          custom_avatar_preset TEXT NOT NULL DEFAULT 'discord',
+          discord_server_verified INTEGER NOT NULL DEFAULT 0,
+          discord_server_checked_at TEXT,
+          created_at TEXT NOT NULL,
+          last_login_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        INSERT INTO players_migrated (
+          id, discord_user_id, discord_username, discord_global_name,
+          discord_avatar_hash, discord_avatar_url, sui_address, zklogin_sub_hash,
+          primary_auth_method, custom_display_name, custom_avatar_preset,
+          discord_server_verified, discord_server_checked_at,
+          created_at, last_login_at, updated_at
+        )
+        SELECT
+          id, discord_user_id, discord_username, discord_global_name,
+          discord_avatar_hash, discord_avatar_url, NULL, NULL,
+          'discord', custom_display_name, custom_avatar_preset,
+          discord_server_verified, discord_server_checked_at,
+          created_at, last_login_at, updated_at
+        FROM players;
+
+        DROP TABLE players;
+        ALTER TABLE players_migrated RENAME TO players;
+
+        CREATE INDEX IF NOT EXISTS idx_players_discord_id
+          ON players(discord_user_id);
+      `);
+      const fkIssues = db.prepare('PRAGMA foreign_key_check').all();
+      if (fkIssues.length > 0) {
+        throw new Error('SQLite foreign key integrity check failed during players migration.');
+      }
+      db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // Ignore rollback error
+      }
+      throw err;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_players_sui_address
+      ON players(sui_address);
+    CREATE INDEX IF NOT EXISTS idx_players_zklogin_sub_hash
+      ON players(zklogin_sub_hash);
   `);
 
   // Non-destructive column migrations for existing Phase 3 SQLite databases
@@ -407,6 +532,34 @@ function initSchema(db: DatabaseSync): void {
   if (!gameCols.has('challenge_id')) {
     db.exec('ALTER TABLE game_sessions ADD COLUMN challenge_id TEXT;');
   }
+  if (!gameCols.has('sui_address')) {
+    db.exec('ALTER TABLE game_sessions ADD COLUMN sui_address TEXT;');
+  }
+  if (!gameCols.has('on_chain_round_id')) {
+    db.exec('ALTER TABLE game_sessions ADD COLUMN on_chain_round_id TEXT;');
+  }
+  if (!gameCols.has('on_chain_status')) {
+    db.exec(
+      "ALTER TABLE game_sessions ADD COLUMN on_chain_status TEXT NOT NULL DEFAULT 'not_eligible';",
+    );
+  }
+  if (!gameCols.has('on_chain_tx_digest')) {
+    db.exec('ALTER TABLE game_sessions ADD COLUMN on_chain_tx_digest TEXT;');
+  }
+  if (!gameCols.has('on_chain_error')) {
+    db.exec('ALTER TABLE game_sessions ADD COLUMN on_chain_error TEXT;');
+  }
+  if (!gameCols.has('on_chain_verified_at')) {
+    db.exec('ALTER TABLE game_sessions ADD COLUMN on_chain_verified_at TEXT;');
+  }
+  if (!gameCols.has('on_chain_attestation_json')) {
+    db.exec('ALTER TABLE game_sessions ADD COLUMN on_chain_attestation_json TEXT;');
+  }
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_game_sessions_onchain_round
+      ON game_sessions(on_chain_round_id)
+      WHERE on_chain_round_id IS NOT NULL;
+  `);
 
   const challengeCols = getColumnNames(db, 'challenges');
   if (!challengeCols.has('presented_questions_json')) {
@@ -436,10 +589,24 @@ function initSchema(db: DatabaseSync): void {
   if (!challengeCols.has('declined_at')) {
     db.exec('ALTER TABLE challenges ADD COLUMN declined_at TEXT;');
   }
+  if (!challengeCols.has('scheduled_at')) {
+    db.exec('ALTER TABLE challenges ADD COLUMN scheduled_at TEXT;');
+  }
+
+  const latestPlayerCols = getColumnNames(db, 'players');
+  if (!latestPlayerCols.has('avatar_image_id')) {
+    db.exec('ALTER TABLE players ADD COLUMN avatar_image_id TEXT;');
+  }
 }
 
 export function sha256(value: string): string {
   return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+export function formatShortSuiAddress(address: string): string {
+  const clean = address.trim();
+  if (clean.length <= 15) return clean;
+  return `${clean.slice(0, 6)}...${clean.slice(-8)}`;
 }
 
 export function buildDiscordAvatarUrl(
@@ -451,30 +618,58 @@ export function buildDiscordAvatarUrl(
   return `https://cdn.discordapp.com/avatars/${encodeURIComponent(discordUserId)}/${encodeURIComponent(avatarHash)}.${ext}?size=256`;
 }
 
+export function buildCustomAvatarUrl(
+  avatarImageId: string | null | undefined,
+): string | null {
+  if (!avatarImageId) return null;
+  return `/api/avatars/custom/${encodeURIComponent(avatarImageId)}`;
+}
+
 function toPublicPlayerIdentity(row: {
   id: string;
-  discord_username: string;
+  discord_username: string | null;
   discord_global_name: string | null;
   discord_avatar_url: string | null;
+  sui_address?: string | null;
   custom_display_name: string | null;
   custom_avatar_preset: string;
+  avatar_image_id?: string | null;
 }): PublicPlayerIdentity {
-  const discordDisplayName =
-    row.discord_global_name?.trim() || row.discord_username;
+  const discordDisplayName = row.discord_username
+    ? row.discord_global_name?.trim() || row.discord_username
+    : null;
+  const suiFallbackName = row.sui_address
+    ? `Sui ${formatShortSuiAddress(row.sui_address)}`
+    : `Quickfire ${row.id.slice(-6)}`;
   const effectiveDisplayName =
-    row.custom_display_name?.trim() || discordDisplayName;
-  const preset = ALLOWED_AVATAR_PRESETS.includes(
+    row.custom_display_name?.trim() || discordDisplayName || suiFallbackName;
+
+  const customAvatarUrl = buildCustomAvatarUrl(row.avatar_image_id);
+  let preset: AvatarPresetId = ALLOWED_AVATAR_PRESETS.includes(
     row.custom_avatar_preset as AvatarPresetId,
   )
     ? (row.custom_avatar_preset as AvatarPresetId)
-    : 'discord';
+    : customAvatarUrl
+      ? 'custom'
+      : row.discord_username
+        ? 'discord'
+        : 'sui_droplet';
+
+  if (preset === 'custom' && !customAvatarUrl) {
+    preset = row.discord_username ? 'discord' : 'sui_droplet';
+  }
+  if (preset === 'discord' && !row.discord_avatar_url && !row.discord_username) {
+    preset = 'sui_droplet';
+  }
 
   return {
     playerId: row.id,
-    discordUsername: row.discord_username,
+    discordUsername: row.discord_username ?? null,
     discordDisplayName,
+    suiAddress: row.sui_address ?? null,
     effectiveDisplayName,
     discordAvatarUrl: row.discord_avatar_url,
+    avatarUrl: customAvatarUrl,
     customAvatarPreset: preset,
   };
 }
@@ -529,10 +724,14 @@ function queryRankedLeaderboardRows(
       p.discord_username,
       p.discord_global_name,
       p.discord_avatar_url,
+      p.sui_address,
       p.custom_display_name,
       p.custom_avatar_preset,
+      p.avatar_image_id,
       SUM(gs.final_score) AS total_points,
       COUNT(*) AS completed_games,
+      SUM(CASE WHEN gs.on_chain_status = 'confirmed' THEN 1 ELSE 0 END) AS on_chain_games,
+      SUM(CASE WHEN COALESCE(gs.on_chain_status, 'not_eligible') != 'confirmed' THEN 1 ELSE 0 END) AS off_chain_games,
       AVG(gs.final_score) AS exact_average_score,
       MAX(gs.final_score) AS best_score,
       SUM(gs.correct_answers) AS total_correct,
@@ -571,8 +770,10 @@ function mapLeaderboardRows(
       discord_username: row.discord_username,
       discord_global_name: row.discord_global_name,
       discord_avatar_url: row.discord_avatar_url,
+      sui_address: row.sui_address,
       custom_display_name: row.custom_display_name,
       custom_avatar_preset: row.custom_avatar_preset,
+      avatar_image_id: row.avatar_image_id ?? null,
     });
     const totalCorrect = Number(row.total_correct ?? 0);
     const totalQuestions = Number(row.total_questions ?? 0);
@@ -584,11 +785,15 @@ function mapLeaderboardRows(
       playerId: row.player_id,
       discordUsername: identity.discordUsername,
       discordDisplayName: identity.discordDisplayName,
+      suiAddress: row.sui_address ?? null,
       effectiveDisplayName: identity.effectiveDisplayName,
       discordAvatarUrl: identity.discordAvatarUrl,
+      avatarUrl: identity.avatarUrl ?? null,
       customAvatarPreset: identity.customAvatarPreset,
       totalPoints: Number(row.total_points ?? 0),
       completedGames: Number(row.completed_games ?? 0),
+      onChainGames: Number(row.on_chain_games ?? 0),
+      offChainGames: Number(row.off_chain_games ?? 0),
       averageScore: Math.round(Number(row.exact_average_score ?? 0)),
       bestScore: Number(row.best_score ?? 0),
       overallAccuracy,
@@ -626,7 +831,196 @@ export function getLeaderboard(options?: {
   };
 }
 
-export function upsertDiscordPlayer(identity: DiscordUserIdentity): PlayerProfile {
+/**
+ * Merges all records from `sourcePlayerId` into `targetPlayerId` inside an active
+ * transaction and deletes `sourcePlayerId`, keeping unique columns cleanly freed.
+ */
+function mergePlayerInto(
+  db: DatabaseSync,
+  sourcePlayerId: string,
+  targetPlayerId: string,
+): void {
+  if (sourcePlayerId === targetPlayerId) return;
+
+  const source = db
+    .prepare('SELECT * FROM players WHERE id = ?')
+    .get(sourcePlayerId) as PlayerRow | undefined;
+  const target = db
+    .prepare('SELECT * FROM players WHERE id = ?')
+    .get(targetPlayerId) as PlayerRow | undefined;
+
+  if (!source || !target) return;
+
+  // Deduplicate migrated guest records before moving game_sessions
+  db.prepare(
+    `DELETE FROM game_sessions
+     WHERE player_id = ?
+       AND client_record_id IS NOT NULL
+       AND client_record_id IN (
+         SELECT client_record_id FROM game_sessions
+         WHERE player_id = ? AND client_record_id IS NOT NULL
+       )`,
+  ).run(sourcePlayerId, targetPlayerId);
+
+  db.prepare('UPDATE game_sessions SET player_id = ? WHERE player_id = ?').run(
+    targetPlayerId,
+    sourcePlayerId,
+  );
+  db.prepare('UPDATE auth_sessions SET player_id = ? WHERE player_id = ?').run(
+    targetPlayerId,
+    sourcePlayerId,
+  );
+
+  // Move active game sessions without violating challenge uniqueness
+  db.prepare(
+    `DELETE FROM active_game_sessions
+     WHERE player_id = ?
+       AND challenge_id IS NOT NULL
+       AND challenge_id IN (
+         SELECT challenge_id FROM active_game_sessions
+         WHERE player_id = ? AND challenge_id IS NOT NULL
+       )`,
+  ).run(sourcePlayerId, targetPlayerId);
+  db.prepare(
+    'UPDATE active_game_sessions SET player_id = ? WHERE player_id = ?',
+  ).run(targetPlayerId, sourcePlayerId);
+
+  db.prepare(
+    'UPDATE guild_verifications SET player_id = ? WHERE player_id = ?',
+  ).run(targetPlayerId, sourcePlayerId);
+
+  db.prepare(
+    'UPDATE challenges SET creator_player_id = ? WHERE creator_player_id = ?',
+  ).run(targetPlayerId, sourcePlayerId);
+  db.prepare(
+    'UPDATE challenges SET opponent_player_id = ? WHERE opponent_player_id = ?',
+  ).run(targetPlayerId, sourcePlayerId);
+  db.prepare(
+    'UPDATE challenges SET target_player_id = ? WHERE target_player_id = ?',
+  ).run(targetPlayerId, sourcePlayerId);
+
+  db.prepare(
+    `DELETE FROM challenge_attempts
+     WHERE player_id = ?
+       AND challenge_id IN (
+         SELECT challenge_id FROM challenge_attempts WHERE player_id = ?
+       )`,
+  ).run(sourcePlayerId, targetPlayerId);
+  db.prepare(
+    'UPDATE challenge_attempts SET player_id = ? WHERE player_id = ?',
+  ).run(targetPlayerId, sourcePlayerId);
+
+  // Merge invites & attributions safely
+  const targetInvite = db
+    .prepare('SELECT code FROM invites WHERE inviter_player_id = ?')
+    .get(targetPlayerId) as { code: string } | undefined;
+  const sourceInvite = db
+    .prepare('SELECT code FROM invites WHERE inviter_player_id = ?')
+    .get(sourcePlayerId) as { code: string } | undefined;
+
+  if (sourceInvite) {
+    if (targetInvite) {
+      db.prepare(
+        `UPDATE invite_attributions
+         SET invite_code = ?, inviter_player_id = ?
+         WHERE inviter_player_id = ?`,
+      ).run(targetInvite.code, targetPlayerId, sourcePlayerId);
+      db.prepare('DELETE FROM invites WHERE inviter_player_id = ?').run(
+        sourcePlayerId,
+      );
+    } else {
+      db.prepare(
+        'UPDATE invite_attributions SET inviter_player_id = ? WHERE inviter_player_id = ?',
+      ).run(targetPlayerId, sourcePlayerId);
+      db.prepare(
+        'UPDATE invites SET inviter_player_id = ? WHERE inviter_player_id = ?',
+      ).run(targetPlayerId, sourcePlayerId);
+    }
+  }
+
+  const targetAttribution = db
+    .prepare('SELECT id FROM invite_attributions WHERE invited_player_id = ?')
+    .get(targetPlayerId) as { id: string } | undefined;
+  if (targetAttribution) {
+    db.prepare(
+      'DELETE FROM invite_attributions WHERE invited_player_id = ?',
+    ).run(sourcePlayerId);
+  } else {
+    db.prepare(
+      'UPDATE invite_attributions SET invited_player_id = ? WHERE invited_player_id = ?',
+    ).run(targetPlayerId, sourcePlayerId);
+  }
+
+  const mergedAvatarImageId =
+    target.avatar_image_id ?? source.avatar_image_id ?? null;
+
+  if (!target.avatar_image_id && source.avatar_image_id) {
+    db.prepare('UPDATE player_avatars SET player_id = ? WHERE player_id = ?').run(
+      targetPlayerId,
+      sourcePlayerId,
+    );
+  }
+
+  const earlierCreatedAt =
+    Date.parse(source.created_at) < Date.parse(target.created_at)
+      ? source.created_at
+      : target.created_at;
+  const mergedCustomName =
+    target.custom_display_name ?? source.custom_display_name ?? null;
+  const mergedPreset =
+    target.custom_avatar_preset === 'custom' && target.avatar_image_id
+      ? 'custom'
+      : source.custom_avatar_preset === 'custom' &&
+          !target.avatar_image_id &&
+          source.avatar_image_id
+        ? 'custom'
+        : target.custom_avatar_preset !== 'sui_droplet' &&
+            target.custom_avatar_preset !== 'discord' &&
+            target.custom_avatar_preset !== 'custom'
+          ? target.custom_avatar_preset
+          : source.custom_avatar_preset === 'custom' && !mergedAvatarImageId
+            ? target.custom_avatar_preset
+            : source.custom_avatar_preset;
+
+  // Delete source row first so unique indexes (discord_user_id, sui_address, zklogin_sub_hash) are freed
+  db.prepare('DELETE FROM players WHERE id = ?').run(sourcePlayerId);
+
+  db.prepare(
+    `UPDATE players
+     SET created_at = ?,
+         custom_display_name = ?,
+         custom_avatar_preset = ?,
+         avatar_image_id = ?,
+         discord_user_id = COALESCE(discord_user_id, ?),
+         discord_username = COALESCE(discord_username, ?),
+         discord_global_name = COALESCE(discord_global_name, ?),
+         discord_avatar_hash = COALESCE(discord_avatar_hash, ?),
+         discord_avatar_url = COALESCE(discord_avatar_url, ?),
+         sui_address = COALESCE(sui_address, ?),
+         zklogin_sub_hash = COALESCE(zklogin_sub_hash, ?),
+         discord_server_verified = MAX(discord_server_verified, ?)
+     WHERE id = ?`,
+  ).run(
+    earlierCreatedAt,
+    mergedCustomName,
+    mergedPreset,
+    mergedAvatarImageId,
+    source.discord_user_id,
+    source.discord_username,
+    source.discord_global_name,
+    source.discord_avatar_hash,
+    source.discord_avatar_url,
+    source.sui_address,
+    source.zklogin_sub_hash,
+    source.discord_server_verified,
+    targetPlayerId,
+  );
+}
+
+export function upsertDiscordPlayer(
+  identity: DiscordUserIdentity,
+  options?: { currentPlayerId?: string | null },
+): PlayerProfile {
   const db = getDb();
   const nowIso = new Date().toISOString();
   const avatarUrl = buildDiscordAvatarUrl(
@@ -634,65 +1028,311 @@ export function upsertDiscordPlayer(identity: DiscordUserIdentity): PlayerProfil
     identity.avatarHash,
   );
 
-  const existing = db
-    .prepare('SELECT id FROM players WHERE discord_user_id = ?')
-    .get(identity.discordUserId) as { id: string } | undefined;
+  let playerId = '';
 
-  let playerId: string;
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const discordRow = db
+      .prepare('SELECT * FROM players WHERE discord_user_id = ?')
+      .get(identity.discordUserId) as PlayerRow | undefined;
 
-  if (existing) {
-    playerId = existing.id;
-    db.prepare(
-      `UPDATE players
-       SET discord_username = ?,
-           discord_global_name = ?,
-           discord_avatar_hash = ?,
-           discord_avatar_url = ?,
-           last_login_at = ?,
-           updated_at = ?
-       WHERE id = ?`,
-    ).run(
-      identity.username,
-      identity.globalName,
-      identity.avatarHash,
-      avatarUrl,
-      nowIso,
-      nowIso,
-      playerId,
-    );
-  } else {
-    playerId = `sqp_${crypto.randomUUID()}`;
-    db.prepare(
-      `INSERT INTO players (
-        id,
-        discord_user_id,
-        discord_username,
-        discord_global_name,
-        discord_avatar_hash,
-        discord_avatar_url,
-        custom_display_name,
-        custom_avatar_preset,
-        discord_server_verified,
-        created_at,
-        last_login_at,
-        updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, NULL, 'discord', 0, ?, ?, ?)`,
-    ).run(
-      playerId,
-      identity.discordUserId,
-      identity.username,
-      identity.globalName,
-      identity.avatarHash,
-      avatarUrl,
-      nowIso,
-      nowIso,
-      nowIso,
-    );
+    const currentRow = options?.currentPlayerId
+      ? (db
+          .prepare('SELECT * FROM players WHERE id = ?')
+          .get(options.currentPlayerId) as PlayerRow | undefined)
+      : undefined;
+
+    if (currentRow && !currentRow.discord_user_id) {
+      // Currently signed into a zkLogin-only player: link or merge Discord cleanly
+      if (discordRow && discordRow.id !== currentRow.id) {
+        if (
+          discordRow.sui_address &&
+          currentRow.sui_address &&
+          discordRow.sui_address !== currentRow.sui_address
+        ) {
+          throw new AccountLinkConflictError(
+            'This Discord account is already linked to a different Sui zkLogin address.',
+          );
+        }
+        playerId = discordRow.id;
+        mergePlayerInto(db, currentRow.id, discordRow.id);
+      } else {
+        playerId = currentRow.id;
+      }
+
+      db.prepare(
+        `UPDATE players
+         SET discord_user_id = ?,
+             discord_username = ?,
+             discord_global_name = ?,
+             discord_avatar_hash = ?,
+             discord_avatar_url = ?,
+             last_login_at = ?,
+             updated_at = ?
+         WHERE id = ?`,
+      ).run(
+        identity.discordUserId,
+        identity.username,
+        identity.globalName,
+        identity.avatarHash,
+        avatarUrl,
+        nowIso,
+        nowIso,
+        playerId,
+      );
+    } else if (discordRow) {
+      playerId = discordRow.id;
+      db.prepare(
+        `UPDATE players
+         SET discord_username = ?,
+             discord_global_name = ?,
+             discord_avatar_hash = ?,
+             discord_avatar_url = ?,
+             last_login_at = ?,
+             updated_at = ?
+         WHERE id = ?`,
+      ).run(
+        identity.username,
+        identity.globalName,
+        identity.avatarHash,
+        avatarUrl,
+        nowIso,
+        nowIso,
+        playerId,
+      );
+    } else {
+      playerId = `sqp_${crypto.randomUUID()}`;
+      db.prepare(
+        `INSERT INTO players (
+          id,
+          discord_user_id,
+          discord_username,
+          discord_global_name,
+          discord_avatar_hash,
+          discord_avatar_url,
+          sui_address,
+          zklogin_sub_hash,
+          primary_auth_method,
+          custom_display_name,
+          custom_avatar_preset,
+          discord_server_verified,
+          created_at,
+          last_login_at,
+          updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, 'discord', NULL, 'discord', 0, ?, ?, ?)`,
+      ).run(
+        playerId,
+        identity.discordUserId,
+        identity.username,
+        identity.globalName,
+        identity.avatarHash,
+        avatarUrl,
+        nowIso,
+        nowIso,
+        nowIso,
+      );
+    }
+
+    db.exec('COMMIT;');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // Ignore rollback error
+    }
+    throw err;
   }
 
   const profile = getPlayerProfile(playerId);
   if (!profile) {
     throw new Error('Failed to load player profile after upsert.');
+  }
+  return profile;
+}
+
+export function upsertZkLoginPlayer(params: {
+  suiAddress: string;
+  subHash: string;
+  currentPlayerId?: string | null;
+}): PlayerProfile {
+  const db = getDb();
+  const normalizedAddr = params.suiAddress.trim().toLowerCase();
+  const nowIso = new Date().toISOString();
+  let playerId = '';
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const zkRow =
+      (db
+        .prepare('SELECT * FROM players WHERE sui_address = ?')
+        .get(normalizedAddr) as PlayerRow | undefined) ??
+      (db
+        .prepare('SELECT * FROM players WHERE zklogin_sub_hash = ?')
+        .get(params.subHash) as PlayerRow | undefined);
+
+    const currentRow = params.currentPlayerId
+      ? (db
+          .prepare('SELECT * FROM players WHERE id = ?')
+          .get(params.currentPlayerId) as PlayerRow | undefined)
+      : undefined;
+
+    if (currentRow && currentRow.discord_user_id) {
+      if (currentRow.sui_address && currentRow.sui_address !== normalizedAddr) {
+        throw new AccountLinkConflictError(
+          'This Discord account is already linked to a different Sui zkLogin address.',
+        );
+      }
+
+      if (zkRow && zkRow.id !== currentRow.id) {
+        if (
+          zkRow.discord_user_id &&
+          zkRow.discord_user_id !== currentRow.discord_user_id
+        ) {
+          throw new AccountLinkConflictError(
+            'This Google zkLogin identity is already linked to a different Discord account.',
+          );
+        }
+        playerId = currentRow.id;
+        mergePlayerInto(db, zkRow.id, currentRow.id);
+      } else {
+        playerId = currentRow.id;
+      }
+
+      db.prepare(
+        `UPDATE players
+         SET sui_address = ?,
+             zklogin_sub_hash = ?,
+             last_login_at = ?,
+             updated_at = ?
+         WHERE id = ?`,
+      ).run(normalizedAddr, params.subHash, nowIso, nowIso, playerId);
+    } else if (zkRow) {
+      playerId = zkRow.id;
+      db.prepare(
+        `UPDATE players
+         SET sui_address = ?,
+             zklogin_sub_hash = ?,
+             last_login_at = ?,
+             updated_at = ?
+         WHERE id = ?`,
+      ).run(normalizedAddr, params.subHash, nowIso, nowIso, playerId);
+    } else {
+      playerId = `sqp_${crypto.randomUUID()}`;
+      db.prepare(
+        `INSERT INTO players (
+          id,
+          discord_user_id,
+          discord_username,
+          discord_global_name,
+          discord_avatar_hash,
+          discord_avatar_url,
+          sui_address,
+          zklogin_sub_hash,
+          primary_auth_method,
+          custom_display_name,
+          custom_avatar_preset,
+          discord_server_verified,
+          created_at,
+          last_login_at,
+          updated_at
+        ) VALUES (?, NULL, NULL, NULL, NULL, NULL, ?, ?, 'zklogin', NULL, 'sui_droplet', 0, ?, ?, ?)`,
+      ).run(playerId, normalizedAddr, params.subHash, nowIso, nowIso, nowIso);
+    }
+
+    db.exec('COMMIT;');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // Ignore rollback error
+    }
+    throw err;
+  }
+
+  const profile = getPlayerProfile(playerId);
+  if (!profile) {
+    throw new Error('Failed to load zkLogin player profile after upsert.');
+  }
+  return profile;
+}
+
+export function reconcileDiscordExchangeWithZkLogin(params: {
+  exchangedSessionToken: string;
+  exchangedPlayerId: string;
+  suiAddress: string;
+  subHash: string;
+}): PlayerProfile {
+  const db = getDb();
+  const normalizedAddr = params.suiAddress.trim().toLowerCase();
+  const nowIso = new Date().toISOString();
+  let finalPlayerId = params.exchangedPlayerId;
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const exchangedRow = db
+      .prepare('SELECT * FROM players WHERE id = ?')
+      .get(params.exchangedPlayerId) as PlayerRow | undefined;
+    if (!exchangedRow) {
+      throw new Error('Exchanged player record not found.');
+    }
+
+    const zkRow =
+      (db
+        .prepare('SELECT * FROM players WHERE sui_address = ?')
+        .get(normalizedAddr) as PlayerRow | undefined) ??
+      (db
+        .prepare('SELECT * FROM players WHERE zklogin_sub_hash = ?')
+        .get(params.subHash) as PlayerRow | undefined);
+
+    if (exchangedRow.sui_address && exchangedRow.sui_address !== normalizedAddr) {
+      throw new AccountLinkConflictError(
+        'This Discord account is already linked to a different Sui zkLogin address.',
+      );
+    }
+
+    if (zkRow && zkRow.id !== exchangedRow.id) {
+      if (
+        zkRow.discord_user_id &&
+        exchangedRow.discord_user_id &&
+        zkRow.discord_user_id !== exchangedRow.discord_user_id
+      ) {
+        throw new AccountLinkConflictError(
+          'This Google zkLogin identity is already linked to another Discord account.',
+        );
+      }
+
+      // If exchangedRow was freshly created without Discord history while zkRow has gameplay,
+      // or vice versa, preserve the richer/older account and move everything cleanly.
+      finalPlayerId = zkRow.id;
+      mergePlayerInto(db, exchangedRow.id, zkRow.id);
+    }
+
+    db.prepare(
+      `UPDATE players
+       SET sui_address = ?,
+           zklogin_sub_hash = ?,
+           last_login_at = ?,
+           updated_at = ?
+       WHERE id = ?`,
+    ).run(normalizedAddr, params.subHash, nowIso, nowIso, finalPlayerId);
+
+    db.prepare(
+      'UPDATE auth_sessions SET player_id = ? WHERE token_hash = ?',
+    ).run(finalPlayerId, sha256(params.exchangedSessionToken));
+
+    db.exec('COMMIT;');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // Ignore rollback error
+    }
+    throw err;
+  }
+
+  const profile = getPlayerProfile(finalPlayerId);
+  if (!profile) {
+    throw new Error('Failed to load linked player profile.');
   }
   return profile;
 }
@@ -705,8 +1345,10 @@ export function getPlayerProfile(
   const row = db
     .prepare(
       `SELECT id, discord_user_id, discord_username, discord_global_name,
-              discord_avatar_hash, discord_avatar_url, custom_display_name,
-              custom_avatar_preset, discord_server_verified, created_at, last_login_at
+              discord_avatar_hash, discord_avatar_url, sui_address,
+              zklogin_sub_hash, primary_auth_method, custom_display_name,
+              custom_avatar_preset, avatar_image_id, discord_server_verified,
+              created_at, last_login_at
        FROM players
        WHERE id = ?`,
     )
@@ -725,7 +1367,9 @@ export function getPlayerProfile(
          AVG(final_score) AS average_score,
          SUM(CASE WHEN record_origin = 'authenticated' AND verification_status = 'verified_server' THEN 1 ELSE 0 END) AS verified_games,
          SUM(CASE WHEN record_origin = 'authenticated' AND verification_status = 'verified_server' THEN final_score ELSE 0 END) AS verified_total_points,
-         SUM(CASE WHEN record_origin = 'migrated_guest' THEN 1 ELSE 0 END) AS migrated_games
+         SUM(CASE WHEN record_origin = 'migrated_guest' THEN 1 ELSE 0 END) AS migrated_games,
+         SUM(CASE WHEN on_chain_status = 'confirmed' THEN 1 ELSE 0 END) AS on_chain_confirmed_games,
+         SUM(CASE WHEN record_origin = 'authenticated' AND verification_status = 'verified_server' AND COALESCE(on_chain_status, 'not_eligible') != 'confirmed' THEN 1 ELSE 0 END) AS off_chain_verified_games
        FROM game_sessions
        WHERE player_id = ?`,
     )
@@ -759,6 +1403,8 @@ export function getPlayerProfile(
     verifiedGamesPlayed: Number(statsRow?.verified_games ?? 0),
     verifiedTotalPoints: Number(statsRow?.verified_total_points ?? 0),
     migratedGamesPlayed: Number(statsRow?.migrated_games ?? 0),
+    onChainConfirmedGames: Number(statsRow?.on_chain_confirmed_games ?? 0),
+    offChainVerifiedGames: Number(statsRow?.off_chain_verified_games ?? 0),
     globalRank: globalIdx >= 0 ? globalIdx + 1 : null,
     globalTotalPlayers: globalRows.length,
     weeklyRank: weeklyIdx >= 0 ? weeklyIdx + 1 : null,
@@ -771,25 +1417,30 @@ export function getPlayerProfile(
     weeklyBestScore: weeklySelf ? Number(weeklySelf.best_score ?? 0) : 0,
   };
 
-  const discordDisplayName =
-    row.discord_global_name?.trim() || row.discord_username;
-  const effectiveDisplayName =
-    row.custom_display_name?.trim() || discordDisplayName;
-  const preset = ALLOWED_AVATAR_PRESETS.includes(
-    row.custom_avatar_preset as AvatarPresetId,
-  )
-    ? (row.custom_avatar_preset as AvatarPresetId)
-    : 'discord';
+  const identity = toPublicPlayerIdentity({
+    id: row.id,
+    discord_username: row.discord_username,
+    discord_global_name: row.discord_global_name,
+    discord_avatar_url: row.discord_avatar_url,
+    sui_address: row.sui_address,
+    custom_display_name: row.custom_display_name,
+    custom_avatar_preset: row.custom_avatar_preset,
+    avatar_image_id: row.avatar_image_id ?? null,
+  });
 
   return {
     id: row.id,
-    discordUserId: row.discord_user_id,
-    discordUsername: row.discord_username,
-    discordDisplayName,
+    discordUserId: row.discord_user_id ?? null,
+    discordUsername: identity.discordUsername,
+    discordDisplayName: identity.discordDisplayName,
     discordAvatarUrl: row.discord_avatar_url,
+    suiAddress: row.sui_address ?? null,
+    zkLoginLinked: Boolean(row.sui_address),
+    discordLinked: Boolean(row.discord_user_id),
     customDisplayName: row.custom_display_name,
-    customAvatarPreset: preset,
-    effectiveDisplayName,
+    customAvatarPreset: identity.customAvatarPreset,
+    avatarUrl: identity.avatarUrl ?? null,
+    effectiveDisplayName: identity.effectiveDisplayName,
     discordServerVerified: row.discord_server_verified === 1,
     createdAt: row.created_at,
     lastLoginAt: row.last_login_at,
@@ -821,6 +1472,163 @@ export function updatePlayerCustomProfile(
   );
 
   return getPlayerProfile(playerId);
+}
+
+export function upsertPlayerAvatar(params: {
+  playerId: string;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  width: number;
+  height: number;
+  data: Uint8Array;
+}): PlayerProfile | null {
+  const db = getDb();
+  const avatarId = `avt_${crypto.randomBytes(8).toString('hex')}`;
+  const nowIso = new Date().toISOString();
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.prepare('DELETE FROM player_avatars WHERE player_id = ?').run(
+      params.playerId,
+    );
+    db.prepare(
+      `INSERT INTO player_avatars (
+        id, player_id, mime_type, byte_length, width, height, data, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      avatarId,
+      params.playerId,
+      params.mimeType,
+      params.data.byteLength,
+      params.width,
+      params.height,
+      params.data,
+      nowIso,
+    );
+    db.prepare(
+      `UPDATE players
+       SET avatar_image_id = ?,
+           custom_avatar_preset = 'custom',
+           updated_at = ?
+       WHERE id = ?`,
+    ).run(avatarId, nowIso, params.playerId);
+    db.exec('COMMIT;');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // Ignore rollback error
+    }
+    throw err;
+  }
+
+  return getPlayerProfile(params.playerId);
+}
+
+export function getPlayerAvatarById(avatarId: string): {
+  id: string;
+  playerId: string;
+  mimeType: string;
+  data: Uint8Array;
+  updatedAt: string;
+} | null {
+  if (!/^avt_[a-f0-9]{16}$/.test(avatarId)) return null;
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT id, player_id, mime_type, data, updated_at
+       FROM player_avatars
+       WHERE id = ?`,
+    )
+    .get(avatarId) as
+    | {
+        id: string;
+        player_id: string;
+        mime_type: string;
+        data: Uint8Array;
+        updated_at: string;
+      }
+    | undefined;
+
+  if (!row) return null;
+  return {
+    id: row.id,
+    playerId: row.player_id,
+    mimeType: row.mime_type,
+    data: row.data,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function deletePlayerAvatar(playerId: string): PlayerProfile | null {
+  const db = getDb();
+  const nowIso = new Date().toISOString();
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.prepare('DELETE FROM player_avatars WHERE player_id = ?').run(playerId);
+    db.prepare(
+      `UPDATE players
+       SET avatar_image_id = NULL,
+           custom_avatar_preset = CASE
+             WHEN custom_avatar_preset = 'custom' THEN
+               CASE WHEN discord_username IS NOT NULL THEN 'discord' ELSE 'sui_droplet' END
+             ELSE custom_avatar_preset
+           END,
+           updated_at = ?
+       WHERE id = ?`,
+    ).run(nowIso, playerId);
+    db.exec('COMMIT;');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // Ignore rollback error
+    }
+    throw err;
+  }
+
+  return getPlayerProfile(playerId);
+}
+
+export function getPublicIdentitiesBySuiAddresses(
+  addresses: string[],
+): Map<string, PublicPlayerIdentity> {
+  const result = new Map<string, PublicPlayerIdentity>();
+  const normalized = Array.from(
+    new Set(
+      addresses
+        .map((a) => a.trim().toLowerCase())
+        .filter((a) => a.length > 0),
+    ),
+  );
+  if (normalized.length === 0) return result;
+
+  const db = getDb();
+  const placeholders = normalized.map(() => '?').join(', ');
+  const rows = db
+    .prepare(
+      `SELECT id, discord_username, discord_global_name, discord_avatar_url,
+              sui_address, custom_display_name, custom_avatar_preset, avatar_image_id
+       FROM players
+       WHERE sui_address IN (${placeholders})`,
+    )
+    .all(...normalized) as Array<{
+    id: string;
+    discord_username: string | null;
+    discord_global_name: string | null;
+    discord_avatar_url: string | null;
+    sui_address: string | null;
+    custom_display_name: string | null;
+    custom_avatar_preset: string;
+    avatar_image_id: string | null;
+  }>;
+
+  for (const row of rows) {
+    if (row.sui_address) {
+      result.set(row.sui_address.toLowerCase(), toPublicPlayerIdentity(row));
+    }
+  }
+  return result;
 }
 
 export function createOAuthState(redirectUri: string): string {
@@ -1033,6 +1841,19 @@ export function getActiveGameSession(
   };
 }
 
+function normalizeOnChainStatus(raw: string | null | undefined): OnChainRecordStatus {
+  if (
+    raw === 'pending' ||
+    raw === 'recording' ||
+    raw === 'confirmed' ||
+    raw === 'delayed' ||
+    raw === 'failed'
+  ) {
+    return raw;
+  }
+  return 'not_eligible';
+}
+
 export function insertCompletedGameSession(params: {
   id: string;
   playerId: string;
@@ -1057,6 +1878,10 @@ export function insertCompletedGameSession(params: {
   questionBankVersion: string;
   recordOrigin: Exclude<GameRecordOrigin, 'guest'>;
   verificationStatus: Exclude<ScoreVerificationStatus, 'local_guest'>;
+  suiAddress?: string | null;
+  onChainRoundId?: string | null;
+  onChainStatus?: OnChainRecordStatus;
+  onChainAttestationJson?: string | null;
 }): boolean {
   const db = getDb();
   const nowIso = new Date().toISOString();
@@ -1103,9 +1928,16 @@ export function insertCompletedGameSession(params: {
           question_bank_version,
           record_origin,
           verification_status,
+          sui_address,
+          on_chain_round_id,
+          on_chain_status,
+          on_chain_tx_digest,
+          on_chain_error,
+          on_chain_verified_at,
+          on_chain_attestation_json,
           season_key,
           created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, ?)`,
       )
       .run(
         params.id,
@@ -1130,6 +1962,10 @@ export function insertCompletedGameSession(params: {
         params.questionBankVersion,
         params.recordOrigin,
         params.verificationStatus,
+        params.suiAddress ?? null,
+        params.onChainRoundId ?? null,
+        params.onChainStatus ?? 'not_eligible',
+        params.onChainAttestationJson ?? null,
         nowIso,
       );
 
@@ -1145,6 +1981,152 @@ export function insertCompletedGameSession(params: {
   }
 }
 
+export function persistVerifiedVerifierRound(params: {
+  roundId: string;
+  playerId: string;
+  suiAddress: string;
+  startedAt: string;
+  roundResult: RoundResult;
+  questionBankVersion: string;
+  attestationJson: string | null;
+}): boolean {
+  const questionIds = params.roundResult.records.map((r) => r.questionId);
+  const selectedAnswers = params.roundResult.records.map((r) => r.selectedLabel);
+  const correctAnswersList = params.roundResult.records.map((r) => r.correctLabel);
+
+  return insertCompletedGameSession({
+    id: params.roundId,
+    playerId: params.playerId,
+    clientRecordId: null,
+    startedAt: params.startedAt,
+    completedAt: params.roundResult.completedAt,
+    finalScore: params.roundResult.score,
+    totalQuestions: params.roundResult.records.length,
+    correctAnswers: params.roundResult.correctCount,
+    incorrectAnswers: params.roundResult.incorrectCount,
+    unansweredQuestions: params.roundResult.unansweredCount,
+    accuracyPercent: params.roundResult.accuracyPercent,
+    averageResponseMs: params.roundResult.averageResponseMs,
+    totalTimeMs: params.roundResult.totalTimeMs,
+    performanceLabel: params.roundResult.performance.label,
+    questionIds,
+    selectedAnswers,
+    correctAnswersList,
+    records: params.roundResult.records,
+    questionBankVersion: params.questionBankVersion,
+    recordOrigin: 'authenticated',
+    verificationStatus: 'verified_server',
+    suiAddress: params.suiAddress.toLowerCase(),
+    onChainRoundId: params.roundId,
+    onChainStatus: 'pending',
+    onChainAttestationJson: params.attestationJson,
+  });
+}
+
+export function getVerifiedRoundRecord(
+  roundId: string,
+  playerId: string,
+): {
+  id: string;
+  playerId: string;
+  suiAddress: string | null;
+  onChainRoundId: string | null;
+  onChainStatus: OnChainRecordStatus;
+  onChainTxDigest: string | null;
+  onChainError: string | null;
+  onChainVerifiedAt: string | null;
+  onChainAttestationJson: string | null;
+} | null {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT id, player_id, sui_address, on_chain_round_id, on_chain_status,
+              on_chain_tx_digest, on_chain_error, on_chain_verified_at,
+              on_chain_attestation_json
+       FROM game_sessions
+       WHERE (id = ? OR on_chain_round_id = ?) AND player_id = ?
+       LIMIT 1`,
+    )
+    .get(roundId, roundId, playerId) as
+    | {
+        id: string;
+        player_id: string;
+        sui_address: string | null;
+        on_chain_round_id: string | null;
+        on_chain_status: string | null;
+        on_chain_tx_digest: string | null;
+        on_chain_error: string | null;
+        on_chain_verified_at: string | null;
+        on_chain_attestation_json: string | null;
+      }
+    | undefined;
+
+  if (!row) return null;
+  return {
+    id: row.id,
+    playerId: row.player_id,
+    suiAddress: row.sui_address,
+    onChainRoundId: row.on_chain_round_id,
+    onChainStatus: normalizeOnChainStatus(row.on_chain_status),
+    onChainTxDigest: row.on_chain_tx_digest,
+    onChainError: row.on_chain_error,
+    onChainVerifiedAt: row.on_chain_verified_at,
+    onChainAttestationJson: row.on_chain_attestation_json,
+  };
+}
+
+export function updateGameOnChainStatus(params: {
+  gameId: string;
+  playerId: string;
+  status: 'pending' | 'recording' | 'delayed' | 'failed';
+  error?: string | null;
+}): PersistedGameDetail | null {
+  const db = getDb();
+  const errMsg = params.error ? params.error.slice(0, 400) : null;
+
+  db.prepare(
+    `UPDATE game_sessions
+     SET on_chain_status = ?,
+         on_chain_error = ?
+     WHERE (id = ? OR on_chain_round_id = ?)
+       AND player_id = ?
+       AND on_chain_status != 'confirmed'`,
+  ).run(params.status, errMsg, params.gameId, params.gameId, params.playerId);
+
+  return getPlayerGameDetail(params.gameId, params.playerId);
+}
+
+export function markGameOnChainConfirmed(params: {
+  gameId: string;
+  playerId: string;
+  suiAddress: string;
+  txDigest: string;
+  verifiedAt?: string;
+}): PersistedGameDetail | null {
+  const db = getDb();
+  const verifiedAt = params.verifiedAt ?? new Date().toISOString();
+
+  db.prepare(
+    `UPDATE game_sessions
+     SET on_chain_status = 'confirmed',
+         on_chain_tx_digest = COALESCE(on_chain_tx_digest, ?),
+         on_chain_error = NULL,
+         on_chain_verified_at = COALESCE(on_chain_verified_at, ?),
+         sui_address = COALESCE(sui_address, ?)
+     WHERE (id = ? OR on_chain_round_id = ?)
+       AND player_id = ?`,
+  ).run(
+    params.txDigest,
+    verifiedAt,
+    params.suiAddress.toLowerCase(),
+    params.gameId,
+    params.gameId,
+    params.playerId,
+  );
+
+  return getPlayerGameDetail(params.gameId, params.playerId);
+}
+
 export function listPlayerGames(
   playerId: string,
   limit = 50,
@@ -1158,7 +2140,8 @@ export function listPlayerGames(
               final_score, total_questions, correct_answers, incorrect_answers,
               unanswered_questions, accuracy_percent, average_response_ms,
               total_time_ms, performance_label, question_bank_version,
-              record_origin, verification_status
+              record_origin, verification_status, sui_address, on_chain_round_id,
+              on_chain_status, on_chain_tx_digest, on_chain_error, on_chain_verified_at
        FROM game_sessions
        WHERE player_id = ?
        ORDER BY completed_at DESC, created_at DESC
@@ -1185,6 +2168,12 @@ export function listPlayerGames(
     verificationStatus: row.verification_status as ScoreVerificationStatus,
     clientRecordId: row.client_record_id,
     challengeId: row.challenge_id,
+    suiAddress: row.sui_address ?? null,
+    onChainRoundId: row.on_chain_round_id ?? null,
+    onChainStatus: normalizeOnChainStatus(row.on_chain_status),
+    onChainTxDigest: row.on_chain_tx_digest ?? null,
+    onChainError: row.on_chain_error ?? null,
+    onChainVerifiedAt: row.on_chain_verified_at ?? null,
   }));
 }
 
@@ -1200,11 +2189,13 @@ export function getPlayerGameDetail(
               unanswered_questions, accuracy_percent, average_response_ms,
               total_time_ms, performance_label, question_ids_json,
               selected_answers_json, correct_answers_json, records_json,
-              question_bank_version, record_origin, verification_status
+              question_bank_version, record_origin, verification_status,
+              sui_address, on_chain_round_id, on_chain_status, on_chain_tx_digest,
+              on_chain_error, on_chain_verified_at
        FROM game_sessions
-       WHERE id = ? AND player_id = ?`,
+       WHERE (id = ? OR on_chain_round_id = ?) AND player_id = ?`,
     )
-    .get(gameId, playerId) as GameSessionRow | undefined;
+    .get(gameId, gameId, playerId) as GameSessionRow | undefined;
 
   if (!row) return null;
 
@@ -1227,6 +2218,12 @@ export function getPlayerGameDetail(
     verificationStatus: row.verification_status as ScoreVerificationStatus,
     clientRecordId: row.client_record_id,
     challengeId: row.challenge_id,
+    suiAddress: row.sui_address ?? null,
+    onChainRoundId: row.on_chain_round_id ?? null,
+    onChainStatus: normalizeOnChainStatus(row.on_chain_status),
+    onChainTxDigest: row.on_chain_tx_digest ?? null,
+    onChainError: row.on_chain_error ?? null,
+    onChainVerifiedAt: row.on_chain_verified_at ?? null,
     questionIds: JSON.parse(row.question_ids_json) as string[],
     selectedAnswers: JSON.parse(row.selected_answers_json) as (OptionLabel | null)[],
     correctAnswersList: JSON.parse(row.correct_answers_json) as OptionLabel[],
@@ -1254,18 +2251,20 @@ function getPublicIdentityById(
   const row = db
     .prepare(
       `SELECT id, discord_username, discord_global_name, discord_avatar_url,
-              custom_display_name, custom_avatar_preset
+              sui_address, custom_display_name, custom_avatar_preset, avatar_image_id
        FROM players
        WHERE id = ?`,
     )
     .get(playerId) as
     | {
         id: string;
-        discord_username: string;
+        discord_username: string | null;
         discord_global_name: string | null;
         discord_avatar_url: string | null;
+        sui_address: string | null;
         custom_display_name: string | null;
         custom_avatar_preset: string;
+        avatar_image_id: string | null;
       }
     | undefined;
 
@@ -1437,6 +2436,7 @@ function buildChallengeSummaryAndDetail(
     questionCount: presentedQuestions.length || questionIds.length,
     createdAt: row.created_at,
     acceptedAt: row.accepted_at,
+    scheduledAt: row.scheduled_at ?? null,
     completedAt: row.completed_at,
     expiresAt: row.expires_at,
     creator,
@@ -1470,6 +2470,7 @@ export function createChallenge(params: {
   presentedQuestions: PresentedQuestion[];
   questionBankVersion: string;
   expiresAtIso?: string;
+  scheduledAtIso?: string | null;
 }): ChallengeDetail {
   const db = getDb();
   const id = `chl_${crypto.randomBytes(6).toString('hex')}`;
@@ -1483,8 +2484,8 @@ export function createChallenge(params: {
     `INSERT INTO challenges (
       id, creator_player_id, opponent_player_id, question_ids_json,
       presented_questions_json, question_bank_version, status, created_at,
-      accepted_at, completed_at, expires_at
-    ) VALUES (?, ?, NULL, ?, ?, ?, 'pending', ?, NULL, NULL, ?)`,
+      accepted_at, scheduled_at, completed_at, expires_at
+    ) VALUES (?, ?, NULL, ?, ?, ?, 'pending', ?, NULL, ?, NULL, ?)`,
   ).run(
     id,
     params.creatorPlayerId,
@@ -1492,6 +2493,7 @@ export function createChallenge(params: {
     JSON.stringify(params.presentedQuestions),
     params.questionBankVersion,
     createdAt,
+    params.scheduledAtIso ?? null,
     expiresAt,
   );
 
@@ -1499,6 +2501,45 @@ export function createChallenge(params: {
     .prepare('SELECT * FROM challenges WHERE id = ?')
     .get(id) as unknown as ChallengeRow;
   return buildChallengeSummaryAndDetail(db, row, params.creatorPlayerId);
+}
+
+export function updateChallengeSchedule(
+  challengeId: string,
+  playerId: string,
+  scheduledAtIso: string | null,
+):
+  | { ok: true; challenge: ChallengeDetail }
+  | { ok: false; reason: 'not_found' | 'forbidden' | 'invalid_status' } {
+  const db = getDb();
+  const nowIso = new Date().toISOString();
+  expireStaleChallenges(db, nowIso);
+
+  const row = db
+    .prepare('SELECT * FROM challenges WHERE id = ?')
+    .get(challengeId) as ChallengeRow | undefined;
+
+  if (!row) {
+    return { ok: false, reason: 'not_found' };
+  }
+  if (row.creator_player_id !== playerId) {
+    return { ok: false, reason: 'forbidden' };
+  }
+  if (row.status !== 'pending' && row.status !== 'accepted') {
+    return { ok: false, reason: 'invalid_status' };
+  }
+
+  db.prepare('UPDATE challenges SET scheduled_at = ? WHERE id = ?').run(
+    scheduledAtIso,
+    challengeId,
+  );
+
+  const refreshed = db
+    .prepare('SELECT * FROM challenges WHERE id = ?')
+    .get(challengeId) as unknown as ChallengeRow;
+  return {
+    ok: true,
+    challenge: buildChallengeSummaryAndDetail(db, refreshed, playerId),
+  };
 }
 
 export function getChallengeDetailForViewer(
@@ -2019,7 +3060,7 @@ export function getOrCreatePlayerInvite(playerId: string): PlayerInviteSummary {
   const recentRows = db
     .prepare(
       `SELECT p.id, p.discord_username, p.discord_global_name, p.discord_avatar_url,
-              p.custom_display_name, p.custom_avatar_preset
+              p.sui_address, p.custom_display_name, p.custom_avatar_preset, p.avatar_image_id
        FROM invite_attributions ia
        INNER JOIN players p ON p.id = ia.invited_player_id
        WHERE ia.inviter_player_id = ?
@@ -2028,11 +3069,13 @@ export function getOrCreatePlayerInvite(playerId: string): PlayerInviteSummary {
     )
     .all(playerId) as Array<{
     id: string;
-    discord_username: string;
+    discord_username: string | null;
     discord_global_name: string | null;
     discord_avatar_url: string | null;
+    sui_address: string | null;
     custom_display_name: string | null;
     custom_avatar_preset: string;
+    avatar_image_id: string | null;
   }>;
 
   return {
@@ -2049,7 +3092,8 @@ export function getInvitePreview(inviteCode: string): InvitePreview | null {
   const row = db
     .prepare(
       `SELECT i.code, p.id, p.discord_username, p.discord_global_name,
-              p.discord_avatar_url, p.custom_display_name, p.custom_avatar_preset
+              p.discord_avatar_url, p.sui_address, p.custom_display_name,
+              p.custom_avatar_preset, p.avatar_image_id
        FROM invites i
        INNER JOIN players p ON p.id = i.inviter_player_id
        WHERE i.code = ?`,
@@ -2058,11 +3102,13 @@ export function getInvitePreview(inviteCode: string): InvitePreview | null {
     | {
         code: string;
         id: string;
-        discord_username: string;
+        discord_username: string | null;
         discord_global_name: string | null;
         discord_avatar_url: string | null;
+        sui_address: string | null;
         custom_display_name: string | null;
         custom_avatar_preset: string;
+        avatar_image_id: string | null;
       }
     | undefined;
 

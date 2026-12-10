@@ -3,8 +3,7 @@ import type {
   PerformanceTier,
   RoundResult,
 } from '../types/game.ts';
-import { POINTS_PER_CORRECT } from './validator.ts';
-
+export const POINTS_PER_CORRECT = 100;
 export const QUESTIONS_PER_ROUND = 10;
 export const MAX_ROUND_SCORE = QUESTIONS_PER_ROUND * POINTS_PER_CORRECT;
 

@@ -1,0 +1,8 @@
+[package]
+name = "sui_quickfire"
+edition = "2024"
+
+[dependencies]
+
+[addresses]
+sui_quickfire = "0x0"

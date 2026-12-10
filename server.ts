@@ -11,9 +11,13 @@ import express, {
 import { createAuthRouter } from './server/auth.ts';
 import { getDb } from './server/db.ts';
 import { createGamesRouter } from './server/games.ts';
+import { createSuiRouter, type SuiRouterOptions } from './server/sui.ts';
+import { createZkLoginRouter, type ZkLoginRouterOptions } from './server/zklogin.ts';
 
 export async function createApp(options?: {
   enableVite?: boolean;
+  zkLoginOptions?: ZkLoginRouterOptions;
+  suiOptions?: SuiRouterOptions;
 }): Promise<Express> {
   getDb();
 
@@ -52,6 +56,8 @@ export async function createApp(options?: {
 
   app.use(createAuthRouter());
   app.use(createGamesRouter());
+  app.use(createZkLoginRouter(options?.zkLoginOptions));
+  app.use(createSuiRouter(options?.suiOptions));
 
   // Never fall through unmatched /api or /auth endpoints to SPA HTML
   app.use(['/api', '/auth'], (_req, res) => {

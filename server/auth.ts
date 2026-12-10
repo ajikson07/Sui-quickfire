@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response, Router } from 'express';
 import express from 'express';
 import type { DiscordAuthConfigStatus, PlayerProfile } from '../src/types/game.ts';
 import {
+  AccountLinkConflictError,
   consumeOAuthExchangeCode,
   consumeOAuthState,
   createAuthSession,
@@ -9,9 +10,11 @@ import {
   createOAuthState,
   deleteAuthSession,
   getPlayerBySessionToken,
+  reconcileDiscordExchangeWithZkLogin,
   upsertDiscordPlayer,
 } from './db.ts';
 import { createRateLimiter } from './rateLimit.ts';
+import { resolveOptionalZkLogin } from './zklogin.ts';
 
 export const SESSION_COOKIE_NAME = 'sq_session';
 const DISCORD_AUTHORIZE_URL = 'https://discord.com/oauth2/authorize';
@@ -684,10 +687,32 @@ export function createAuthRouter(): Router {
       return;
     }
 
-    const player = getPlayerBySessionToken(sessionToken);
+    let player = getPlayerBySessionToken(sessionToken);
     if (!player) {
       res.status(401).json({ error: 'Session no longer valid.' });
       return;
+    }
+
+    const zkSession = resolveOptionalZkLogin(req);
+    if (zkSession) {
+      try {
+        player = reconcileDiscordExchangeWithZkLogin({
+          exchangedSessionToken: sessionToken,
+          exchangedPlayerId: player.id,
+          suiAddress: zkSession.suiAddress,
+          subHash: zkSession.subHash,
+        });
+      } catch (err) {
+        if (err instanceof AccountLinkConflictError) {
+          deleteAuthSession(sessionToken);
+          res.status(409).json({
+            error: err.code,
+            message: err.message,
+          });
+          return;
+        }
+        throw err;
+      }
     }
 
     // Re-issue HttpOnly cookie inside iframe partition AND return Bearer token for in-memory usage

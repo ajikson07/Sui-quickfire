@@ -1,13 +1,15 @@
-import { useState } from 'react';
-import { Cpu, Layers, Sparkles, Waves } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Camera, Cpu, Layers, Sparkles, Waves } from 'lucide-react';
 import type { AvatarPresetId } from '../types/game';
 import { SuiLogo } from './SuiLogo';
 
 interface PlayerAvatarProps {
   displayName: string;
   discordAvatarUrl: string | null;
+  avatarUrl?: string | null;
   preset: AvatarPresetId;
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'sm' | 'md' | 'lg' | 'xl';
+  className?: string;
 }
 
 export const AVATAR_PRESET_META: Array<{
@@ -15,6 +17,11 @@ export const AVATAR_PRESET_META: Array<{
   label: string;
   bgClass: string;
 }> = [
+  {
+    id: 'custom',
+    label: 'Uploaded Photo',
+    bgClass: 'from-[#4DA2FF]/35 to-[#091834]',
+  },
   {
     id: 'discord',
     label: 'Discord Avatar',
@@ -48,15 +55,20 @@ export const AVATAR_PRESET_META: Array<{
 ];
 
 const SIZE_MAP = {
-  sm: { box: 'h-7 w-7 rounded-lg text-xs', icon: 14 },
-  md: { box: 'h-11 w-11 rounded-xl text-sm', icon: 20 },
-  lg: { box: 'h-20 w-20 rounded-2xl text-2xl', icon: 34 },
+  sm: { box: 'h-7 w-7 rounded-full text-xs', icon: 14 },
+  md: { box: 'h-11 w-11 rounded-full text-sm', icon: 20 },
+  lg: { box: 'h-20 w-20 rounded-full text-2xl', icon: 34 },
+  xl: { box: 'h-24 w-24 rounded-full text-3xl', icon: 38 },
 };
 
-function isSafeHttpUrl(url: string | null): url is string {
-  if (!url) return false;
+export function isSafeAvatarUrl(url: string | null | undefined): url is string {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (trimmed.startsWith('/api/avatars/')) {
+    return true;
+  }
   try {
-    const parsed = new URL(url);
+    const parsed = new URL(trimmed);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';
   } catch {
     return false;
@@ -66,22 +78,38 @@ function isSafeHttpUrl(url: string | null): url is string {
 export function PlayerAvatar({
   displayName,
   discordAvatarUrl,
+  avatarUrl = null,
   preset,
   size = 'md',
+  className = '',
 }: PlayerAvatarProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const dims = SIZE_MAP[size];
   const meta =
     AVATAR_PRESET_META.find((item) => item.id === preset) ??
-    AVATAR_PRESET_META[0];
+    AVATAR_PRESET_META[2];
 
-  if (preset === 'discord' && isSafeHttpUrl(discordAvatarUrl) && !imgFailed) {
+  const candidateImageUrl =
+    preset === 'custom' && isSafeAvatarUrl(avatarUrl)
+      ? avatarUrl
+      : preset === 'discord' && isSafeAvatarUrl(discordAvatarUrl)
+        ? discordAvatarUrl
+        : isSafeAvatarUrl(avatarUrl) && preset !== 'discord' && preset === 'custom'
+          ? avatarUrl
+          : null;
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [candidateImageUrl]);
+
+  if (candidateImageUrl && !imgFailed) {
     return (
       <img
-        src={discordAvatarUrl}
+        key={candidateImageUrl}
+        src={candidateImageUrl}
         alt={`${displayName} avatar`}
         onError={() => setImgFailed(true)}
-        className={`${dims.box} shrink-0 object-cover border border-white/[0.14] bg-[#0B152A]`}
+        className={`${dims.box} shrink-0 object-cover border border-white/[0.18] bg-[#0B152A] shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] ${className}`}
       />
     );
   }
@@ -91,7 +119,7 @@ export function PlayerAvatar({
   return (
     <div
       aria-label={`${displayName} avatar`}
-      className={`${dims.box} shrink-0 flex items-center justify-center border border-[#4DA2FF]/35 bg-gradient-to-br ${meta.bgClass} font-display font-bold text-slate-50`}
+      className={`${dims.box} shrink-0 flex items-center justify-center border border-[#4DA2FF]/35 bg-gradient-to-br ${meta.bgClass} font-display font-bold text-slate-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] ${className}`}
     >
       {preset === 'sui_droplet' && (
         <SuiLogo size={dims.icon} color="#4DA2FF" />
@@ -120,6 +148,15 @@ export function PlayerAvatar({
           className="text-sky-300"
         />
       )}
+      {preset === 'custom' &&
+        (displayName.trim() ? (
+          <span>{initial}</span>
+        ) : (
+          <Camera
+            style={{ width: dims.icon, height: dims.icon }}
+            className="text-sky-300"
+          />
+        ))}
       {preset === 'discord' && <span>{initial}</span>}
     </div>
   );

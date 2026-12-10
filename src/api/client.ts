@@ -1,12 +1,19 @@
 import type {
+  AnyRoundAttestation,
   AvatarPresetId,
   ChallengeDetail,
   ChallengeSummary,
   DiscordAuthConfigStatus,
+  DiscordLinkAttestationPayload,
   InvitePreview,
+  IssuedVerifierRound,
   LeaderboardResponse,
   LeaderboardScope,
   MigrationSummary,
+  OnChainChallengeDetail,
+  OnChainLeaderboardResponse,
+  OnChainPlayerProfile,
+  OnChainRecordStatus,
   OptionLabel,
   PersistedGameDetail,
   PersistedGameSummary,
@@ -14,14 +21,23 @@ import type {
   PlayerProfile,
   PresentedQuestion,
   PublicPlayerIdentity,
+  RoundAnswerSubmission,
+  RoundMode,
   RoundResult,
   StoredGameSummary,
+  SuiNetworkStatus,
+  ZkLoginSessionState,
 } from '../types/game';
 
 let inMemorySessionToken: string | null = null;
+let inMemoryZkLoginToken: string | null = null;
 
 export function setInMemorySessionToken(token: string | null): void {
   inMemorySessionToken = token;
+}
+
+export function setInMemoryZkLoginToken(token: string | null): void {
+  inMemoryZkLoginToken = token;
 }
 
 export class ApiError extends Error {
@@ -45,25 +61,68 @@ export class ApiError extends Error {
 
 async function apiFetch<T>(
   path: string,
-  options: RequestInit = {},
+  options: RequestInit & { timeoutMs?: number } = {},
 ): Promise<T> {
-  const headers = new Headers(options.headers);
+  const { timeoutMs, signal: externalSignal, ...fetchOptions } = options;
+  const headers = new Headers(fetchOptions.headers);
   headers.set('Accept', 'application/json');
   headers.set('X-Requested-With', 'XMLHttpRequest');
 
-  if (options.body && !headers.has('Content-Type')) {
+  if (fetchOptions.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
   if (inMemorySessionToken) {
     headers.set('Authorization', `Bearer ${inMemorySessionToken}`);
   }
+  if (inMemoryZkLoginToken) {
+    headers.set('X-ZkLogin-Token', inMemoryZkLoginToken);
+  }
 
-  const response = await fetch(path, {
-    ...options,
-    headers,
-    credentials: 'include',
-  });
+  let timeoutController: AbortController | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  let combinedSignal: AbortSignal | undefined = externalSignal ?? undefined;
+  let timedOut = false;
+
+  if (typeof timeoutMs === 'number' && timeoutMs > 0) {
+    timeoutController = new AbortController();
+    const forwardAbort = () => timeoutController?.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        timeoutController.abort();
+      } else {
+        externalSignal.addEventListener('abort', forwardAbort, { once: true });
+      }
+    }
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      timeoutController?.abort();
+    }, timeoutMs);
+    combinedSignal = timeoutController.signal;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...fetchOptions,
+      headers,
+      credentials: 'include',
+      signal: combinedSignal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new ApiError(
+        'Upload timed out. Please check your connection and try again.',
+        408,
+        'REQUEST_TIMEOUT',
+      );
+    }
+    throw err;
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
+  }
 
   const data = (await response.json().catch(() => ({}))) as Record<
     string,
@@ -71,12 +130,16 @@ async function apiFetch<T>(
   >;
 
   if (!response.ok) {
+    const fallbackStatusMessage =
+      response.status === 413
+        ? 'Profile photo must be 2 MB or smaller.'
+        : `Request failed (${response.status})`;
     const message =
       typeof data.message === 'string'
         ? data.message
         : typeof data.error === 'string'
           ? data.error
-          : `Request failed (${response.status})`;
+          : fallbackStatusMessage;
     throw new ApiError(
       message,
       response.status,
@@ -162,6 +225,39 @@ export async function updatePlayerProfile(payload: {
   });
 }
 
+export async function uploadPlayerAvatar(
+  imageBlob: Blob,
+  signal?: AbortSignal,
+): Promise<{ player: PlayerProfile; avatarUrl: string | null }> {
+  const rawMime = imageBlob.type.trim().toLowerCase();
+  const mime =
+    rawMime === 'image/jpg'
+      ? 'image/jpeg'
+      : rawMime === 'image/jpeg' ||
+          rawMime === 'image/png' ||
+          rawMime === 'image/webp'
+        ? rawMime
+        : 'application/octet-stream';
+  return apiFetch<{ player: PlayerProfile; avatarUrl: string | null }>(
+    '/api/player/avatar',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': mime,
+      },
+      body: imageBlob,
+      signal,
+      timeoutMs: 25_000,
+    },
+  );
+}
+
+export async function deletePlayerAvatar(): Promise<{ player: PlayerProfile }> {
+  return apiFetch<{ player: PlayerProfile }>('/api/player/avatar', {
+    method: 'DELETE',
+  });
+}
+
 export async function fetchPlayerHistory(): Promise<{
   games: PersistedGameSummary[];
   player: PlayerProfile;
@@ -244,12 +340,31 @@ export async function fetchLeaderboard(
   return apiFetch<LeaderboardResponse>(`/api/leaderboard?${params.toString()}`);
 }
 
-export async function createFriendChallenge(): Promise<{
+export async function createFriendChallenge(options?: {
+  scheduledAt?: string | null;
+}): Promise<{
   challenge: ChallengeDetail;
 }> {
   return apiFetch<{ challenge: ChallengeDetail }>('/api/challenges', {
     method: 'POST',
+    body:
+      options?.scheduledAt !== undefined
+        ? JSON.stringify({ scheduledAt: options.scheduledAt })
+        : undefined,
   });
+}
+
+export async function updateChallengeSchedule(
+  challengeId: string,
+  scheduledAt: string | null,
+): Promise<{ challenge: ChallengeDetail }> {
+  return apiFetch<{ challenge: ChallengeDetail }>(
+    `/api/challenges/${encodeURIComponent(challengeId)}/schedule`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ scheduledAt }),
+    },
+  );
 }
 
 export async function fetchPlayerChallenges(): Promise<{
@@ -353,3 +468,249 @@ export async function attributeInvite(inviteCode: string): Promise<{
   });
 }
 
+export async function fetchVerifierHealth(): Promise<{
+  ok: boolean;
+  bankVersion: string;
+  totalQuestionsCount: number;
+  activeApprovedCount: number;
+  verifierPubkeyHex: string;
+  ephemeralKeys: boolean;
+}> {
+  return apiFetch('/api/verifier/health');
+}
+
+export async function issueVerifierRound(payload: {
+  mode?: RoundMode;
+  seenIds?: string[];
+  playerAddress?: string | null;
+  challengeId?: string | null;
+}): Promise<IssuedVerifierRound> {
+  return apiFetch<IssuedVerifierRound>('/api/verifier/v1/rounds/issue', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function verifyVerifierRound(payload: {
+  roundToken: string;
+  playerAddress?: string | null;
+  challengeId?: string | null;
+  answers: RoundAnswerSubmission[];
+}): Promise<{
+  roundId: string;
+  mode: RoundMode;
+  bankVersion: string;
+  result: RoundResult;
+  answersDigestHex: string;
+  attestation: AnyRoundAttestation | null;
+  savedGame?: PersistedGameDetail | null;
+  player?: PlayerProfile | null;
+}> {
+  return apiFetch('/api/verifier/v1/rounds/verify', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getZkLoginStatus(): Promise<{
+  googleConfigured: boolean;
+  proverConfigured: boolean;
+  hasPersistentSaltSecret: boolean;
+  callbackPath: string;
+  network: string;
+  missingEnvVars: string[];
+}> {
+  return apiFetch('/api/zklogin/status');
+}
+
+export async function getZkLoginAuthorizeUrl(params: {
+  nonce: string;
+  redirectOrigin: string;
+}): Promise<{ url: string; redirectUri: string; state: string }> {
+  const qs = new URLSearchParams({
+    nonce: params.nonce,
+    redirectOrigin: params.redirectOrigin,
+  });
+  return apiFetch(`/api/zklogin/url?${qs.toString()}`);
+}
+
+export async function createZkLoginSession(payload: {
+  idToken: string;
+  state?: string;
+  maxEpoch?: number;
+}): Promise<{
+  authenticated: boolean;
+  sessionToken: string;
+  appSessionToken: string | null;
+  suiAddress: string;
+  userSalt: string;
+  maxEpoch: number | null;
+  expiresAtMs: number;
+  hasPersistentSaltSecret: boolean;
+  player: PlayerProfile | null;
+}> {
+  const res = await apiFetch<{
+    authenticated: boolean;
+    sessionToken: string;
+    appSessionToken: string | null;
+    suiAddress: string;
+    userSalt: string;
+    maxEpoch: number | null;
+    expiresAtMs: number;
+    hasPersistentSaltSecret: boolean;
+    player: PlayerProfile | null;
+  }>('/api/zklogin/session', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  setInMemoryZkLoginToken(res.sessionToken);
+  if (res.appSessionToken) {
+    setInMemorySessionToken(res.appSessionToken);
+  }
+  return res;
+}
+
+export async function fetchCurrentZkLoginSession(): Promise<
+  ZkLoginSessionState & {
+    sessionToken?: string;
+    appSessionToken?: string | null;
+    player?: PlayerProfile | null;
+  }
+> {
+  const res = await apiFetch<
+    ZkLoginSessionState & {
+      sessionToken?: string;
+      appSessionToken?: string | null;
+      player?: PlayerProfile | null;
+    }
+  >('/api/zklogin/me');
+  if (res.authenticated && res.sessionToken) {
+    setInMemoryZkLoginToken(res.sessionToken);
+  } else if (!res.authenticated) {
+    setInMemoryZkLoginToken(null);
+  }
+  if (res.authenticated && res.appSessionToken) {
+    setInMemorySessionToken(res.appSessionToken);
+  }
+  return res;
+}
+
+export async function logoutZkLoginSession(): Promise<void> {
+  try {
+    await apiFetch('/api/zklogin/logout', { method: 'POST' });
+  } finally {
+    setInMemoryZkLoginToken(null);
+  }
+}
+
+export async function requestZkLoginProof(payload: {
+  jwt: string;
+  extendedEphemeralPublicKey: string;
+  maxEpoch: number;
+  jwtRandomness: string;
+  salt: string;
+}): Promise<unknown> {
+  return apiFetch('/api/sui/zklogin/prove', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchSuiStatus(): Promise<SuiNetworkStatus> {
+  return apiFetch<SuiNetworkStatus>('/api/sui/status');
+}
+
+export async function fetchOnChainLeaderboard(
+  scope: LeaderboardScope = 'all_time',
+  playerAddress?: string | null,
+): Promise<OnChainLeaderboardResponse> {
+  const params = new URLSearchParams({ scope });
+  if (playerAddress) {
+    params.set('player', playerAddress);
+  }
+  return apiFetch<OnChainLeaderboardResponse>(
+    `/api/sui/leaderboard?${params.toString()}`,
+  );
+}
+
+export async function fetchOnChainProfile(address?: string): Promise<{
+  address: string;
+  exists: boolean;
+  profile: OnChainPlayerProfile | null;
+}> {
+  const path = address
+    ? `/api/sui/profile/${encodeURIComponent(address)}`
+    : '/api/sui/profile';
+  return apiFetch(path);
+}
+
+export async function fetchOnChainChallenges(playerAddress?: string | null): Promise<{
+  challenges: OnChainChallengeDetail[];
+}> {
+  const qs = playerAddress
+    ? `?player=${encodeURIComponent(playerAddress)}`
+    : '';
+  return apiFetch(`/api/sui/challenges${qs}`);
+}
+
+export async function fetchOnChainChallengeDetail(challengeId: string): Promise<{
+  challenge: OnChainChallengeDetail;
+}> {
+  return apiFetch(`/api/sui/challenges/${encodeURIComponent(challengeId)}`);
+}
+
+export async function prepareOnChainChallenge(): Promise<{
+  questionIds: string[];
+  bankVersion: string;
+  questionIdsDigestHex: string;
+}> {
+  return apiFetch('/api/sui/challenges/prepare', { method: 'POST' });
+}
+
+export async function attestDiscordLink(): Promise<DiscordLinkAttestationPayload> {
+  return apiFetch<DiscordLinkAttestationPayload>(
+    '/api/sui/discord-link/attest',
+    { method: 'POST' },
+  );
+}
+
+export async function fetchPendingRoundAttestation(roundId: string): Promise<{
+  roundId: string;
+  onChainStatus: OnChainRecordStatus;
+  attestation: AnyRoundAttestation | null;
+}> {
+  return apiFetch(
+    `/api/sui/rounds/${encodeURIComponent(roundId)}/attestation`,
+  );
+}
+
+export async function updateRoundOnChainStatus(
+  roundId: string,
+  status: 'recording' | 'delayed' | 'failed',
+  error?: string | null,
+): Promise<{
+  roundId: string;
+  onChainStatus: OnChainRecordStatus;
+  onChainError: string | null;
+}> {
+  return apiFetch(`/api/sui/rounds/${encodeURIComponent(roundId)}/status`, {
+    method: 'POST',
+    body: JSON.stringify({ status, error: error ?? null }),
+  });
+}
+
+export async function confirmRoundOnChain(
+  roundId: string,
+  txDigest: string,
+): Promise<{
+  confirmed: boolean;
+  roundId: string;
+  txDigest: string;
+  game: PersistedGameDetail | null;
+  player: PlayerProfile | null;
+}> {
+  return apiFetch(`/api/sui/rounds/${encodeURIComponent(roundId)}/confirm`, {
+    method: 'POST',
+    body: JSON.stringify({ txDigest }),
+  });
+}

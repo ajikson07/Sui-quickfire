@@ -88,11 +88,11 @@ export class LocalGameHistoryRepository implements GameHistoryRepository {
     return updated;
   }
 
-  getHandledIdsForDiscordUser(discordUserId: string): string[] {
-    if (!this.storage || !discordUserId) return [];
+  getHandledIdsForDiscordUser(accountKey: string | null | undefined): string[] {
+    if (!this.storage || !accountKey) return [];
     try {
       const raw = this.storage.getItem(
-        `${MIGRATION_DECISION_KEY_PREFIX}${discordUserId}`,
+        `${MIGRATION_DECISION_KEY_PREFIX}${accountKey}`,
       );
       if (!raw) return [];
       const parsed = JSON.parse(raw);
@@ -105,16 +105,16 @@ export class LocalGameHistoryRepository implements GameHistoryRepository {
   }
 
   markIdsHandledForDiscordUser(
-    discordUserId: string,
+    accountKey: string | null | undefined,
     recordIds: readonly string[],
   ): void {
-    if (!this.storage || !discordUserId || recordIds.length === 0) return;
+    if (!this.storage || !accountKey || recordIds.length === 0) return;
     try {
       const merged = Array.from(
-        new Set([...this.getHandledIdsForDiscordUser(discordUserId), ...recordIds]),
+        new Set([...this.getHandledIdsForDiscordUser(accountKey), ...recordIds]),
       );
       this.storage.setItem(
-        `${MIGRATION_DECISION_KEY_PREFIX}${discordUserId}`,
+        `${MIGRATION_DECISION_KEY_PREFIX}${accountKey}`,
         JSON.stringify(merged),
       );
     } catch {
@@ -122,8 +122,9 @@ export class LocalGameHistoryRepository implements GameHistoryRepository {
     }
   }
 
-  getPendingMigrationRounds(discordUserId: string): StoredGameSummary[] {
-    const handled = new Set(this.getHandledIdsForDiscordUser(discordUserId));
+  getPendingMigrationRounds(accountKey: string | null | undefined): StoredGameSummary[] {
+    if (!accountKey) return [];
+    const handled = new Set(this.getHandledIdsForDiscordUser(accountKey));
     return this.getHistory().filter((entry) => !handled.has(entry.id));
   }
 

@@ -5,7 +5,6 @@ import {
   LogOut,
   Volume2,
   VolumeX,
-  XCircle,
 } from 'lucide-react';
 import {
   QUESTION_DURATION_MS,
@@ -15,42 +14,57 @@ import {
   getCountdownSnapshot,
 } from '../engine/countdown';
 import { QUESTIONS_PER_ROUND } from '../engine/scoring';
-import { validateAnswerSubmission } from '../engine/validator';
 import type {
-  AnswerRecord,
   OptionLabel,
   PresentedQuestion,
+  RoundAnswerSubmission,
+  VerifierRoundQuestion,
 } from '../types/game';
 import { soundFx } from '../utils/audio';
 import { GameLogo } from './GameLogo';
 
 interface GameplayArenaProps {
   roundKey: number;
-  questions: PresentedQuestion[];
+  questions: Array<VerifierRoundQuestion | PresentedQuestion>;
   isChallengeMatch?: boolean;
+  isRankedMatch?: boolean;
   isMuted: boolean;
   onToggleMute: () => void;
-  onCompleteRound: (records: AnswerRecord[]) => void;
+  onCompleteRound: (submissions: RoundAnswerSubmission[]) => void;
   onExit: () => void;
 }
 
-const RING_RADIUS = 38;
+interface LockedQuestionState {
+  questionId: string;
+  selectedLabel: OptionLabel | null;
+  elapsedMs: number;
+  timedOut: boolean;
+}
+
+const RING_RADIUS = 42;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+const KEYCAP_NUMBER: Record<OptionLabel, string> = {
+  A: '1',
+  B: '2',
+  C: '3',
+};
 
 export function GameplayArena({
   roundKey,
   questions,
   isChallengeMatch = false,
+  isRankedMatch = false,
   isMuted,
   onToggleMute,
   onCompleteRound,
   onExit,
 }: GameplayArenaProps) {
   const [questionIndex, setQuestionIndex] = useState(0);
-  const [records, setRecords] = useState<AnswerRecord[]>([]);
+  const [submissions, setSubmissions] = useState<RoundAnswerSubmission[]>([]);
   const [remainingMs, setRemainingMs] = useState(QUESTION_DURATION_MS);
   const [isUrgent, setIsUrgent] = useState(false);
-  const [activeFeedback, setActiveFeedback] = useState<AnswerRecord | null>(
+  const [activeLocked, setActiveLocked] = useState<LockedQuestionState | null>(
     null,
   );
   const [confirmQuitChallenge, setConfirmQuitChallenge] = useState(false);
@@ -62,12 +76,12 @@ export function GameplayArena({
   const rafIdRef = useRef<number | null>(null);
   const expiryTimerRef = useRef<number | null>(null);
   const transitionTimerRef = useRef<number | null>(null);
-  const recordsRef = useRef<AnswerRecord[]>([]);
+  const submissionsRef = useRef<RoundAnswerSubmission[]>([]);
   const lastUrgentSecondRef = useRef<number>(-1);
   const isMountedRef = useRef<boolean>(true);
 
   const currentQuestion = questions[questionIndex];
-  const currentScore = records.reduce((sum, r) => sum + r.pointsEarned, 0);
+  const answeredCount = submissions.filter((s) => s.selectedLabel !== null).length;
 
   const clearAllTimers = useCallback(() => {
     if (rafIdRef.current !== null) {
@@ -94,10 +108,10 @@ export function GameplayArena({
 
   useEffect(() => {
     clearAllTimers();
-    recordsRef.current = [];
-    setRecords([]);
+    submissionsRef.current = [];
+    setSubmissions([]);
     setQuestionIndex(0);
-    setActiveFeedback(null);
+    setActiveLocked(null);
     setRemainingMs(QUESTION_DURATION_MS);
     setIsUrgent(false);
     lockedRef.current = false;
@@ -108,7 +122,7 @@ export function GameplayArena({
     const isRoundInProgress =
       isChallengeMatch &&
       questions.length > 0 &&
-      !(activeFeedback && questionIndex >= questions.length - 1);
+      !(activeLocked && questionIndex >= questions.length - 1);
     if (!isRoundInProgress) return;
 
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -118,7 +132,7 @@ export function GameplayArena({
 
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [activeFeedback, isChallengeMatch, questionIndex, questions.length]);
+  }, [activeLocked, isChallengeMatch, questionIndex, questions.length]);
 
   const finalizeQuestion = useCallback(
     (selectedLabel: OptionLabel | null, submissionTimestamp: number) => {
@@ -130,31 +144,36 @@ export function GameplayArena({
       const q = questions[questionIndex];
       if (!q) return;
 
-      const elapsedMs = submissionTimestamp - startTimeRef.current;
+      const rawElapsed = submissionTimestamp - startTimeRef.current;
+      const timedOut =
+        selectedLabel === null || rawElapsed > QUESTION_DURATION_MS;
+      const clampedElapsedMs = timedOut
+        ? QUESTION_DURATION_MS
+        : Math.max(0, Math.min(QUESTION_DURATION_MS, Math.round(rawElapsed)));
 
-      const record = validateAnswerSubmission({
-        presentedQuestion: q,
-        selectedLabel,
-        elapsedMs,
-      });
+      const submission: RoundAnswerSubmission = {
+        questionId: q.id,
+        selectedLabel: timedOut ? null : selectedLabel,
+        elapsedMs: clampedElapsedMs,
+      };
 
-      if (record.outcome === 'correct') {
-        soundFx.playCorrect();
-      } else if (record.outcome === 'incorrect') {
-        soundFx.playIncorrect();
-      } else {
+      if (timedOut) {
         soundFx.playTimeout();
-      }
-
-      const nextRecords = [...recordsRef.current, record];
-      recordsRef.current = nextRecords;
-      setRecords(nextRecords);
-      setActiveFeedback(record);
-
-      if (record.outcome === 'timeout') {
         setRemainingMs(0);
         setIsUrgent(true);
+      } else {
+        soundFx.playCorrect();
       }
+
+      const nextSubmissions = [...submissionsRef.current, submission];
+      submissionsRef.current = nextSubmissions;
+      setSubmissions(nextSubmissions);
+      setActiveLocked({
+        questionId: q.id,
+        selectedLabel: submission.selectedLabel,
+        elapsedMs: submission.elapsedMs,
+        timedOut,
+      });
 
       transitionTimerRef.current = window.setTimeout(() => {
         if (!isMountedRef.current) return;
@@ -162,9 +181,9 @@ export function GameplayArena({
         const nextIndex = questionIndex + 1;
         if (nextIndex >= questions.length) {
           soundFx.playRoundComplete();
-          onCompleteRound(nextRecords);
+          onCompleteRound(nextSubmissions);
         } else {
-          setActiveFeedback(null);
+          setActiveLocked(null);
           setRemainingMs(QUESTION_DURATION_MS);
           setIsUrgent(false);
           setQuestionIndex(nextIndex);
@@ -205,7 +224,6 @@ export function GameplayArena({
       setRemainingMs(snapshot.remainingMs);
       setIsUrgent(snapshot.isUrgent);
 
-      // Subtle tick on entering final 2 seconds and final 1 second
       if (snapshot.isUrgent) {
         const secondBucket = snapshot.remainingMs <= 1000 ? 1 : 2;
         if (secondBucket !== lastUrgentSecondRef.current) {
@@ -285,49 +303,66 @@ export function GameplayArena({
     Math.min(1, remainingMs / QUESTION_DURATION_MS),
   );
   const strokeDashoffset = RING_CIRCUMFERENCE * (1 - progressRatio);
-  const isLocked = activeFeedback !== null;
+  const isLocked = activeLocked !== null;
   const isFinalSecond = remainingMs > 0 && remainingMs <= 1000;
 
-  const ringStrokeColor = activeFeedback
-    ? activeFeedback.outcome === 'correct'
-      ? '#10B981'
-      : activeFeedback.outcome === 'incorrect'
-        ? '#F43F5E'
-        : '#F59E0B'
+  const ringStrokeColor = activeLocked
+    ? activeLocked.timedOut
+      ? '#F59E0B'
+      : '#22D3EE'
     : isFinalSecond
-      ? '#F43F5E'
+      ? '#FB7185'
       : isUrgent
-        ? '#F59E0B'
+        ? '#FBBF24'
         : '#4DA2FF';
 
   return (
-    <div className="relative min-h-[100dvh] flex flex-col bg-[#040812] text-slate-50 select-none overflow-hidden">
-      {/* Subtle top Sui ambient radial light */}
-      <div className="pointer-events-none absolute -top-28 left-1/2 -translate-x-1/2 h-80 w-[640px] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(77,162,255,0.12)_0%,transparent_70%)]" />
+    <div className="qf-arena-backdrop relative min-h-[100dvh] flex flex-col bg-[#030712] text-slate-50 select-none overflow-hidden">
+      {/* Compositor-only reactive urgency lighting layers */}
+      <div
+        className={`pointer-events-none absolute -top-32 left-1/2 -translate-x-1/2 h-96 w-[720px] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(77,162,255,0.16)_0%,transparent_70%)] transition-opacity duration-200 ${
+          isUrgent && !isLocked ? 'opacity-0' : 'opacity-100'
+        }`}
+      />
+      <div
+        className={`pointer-events-none absolute -top-32 left-1/2 -translate-x-1/2 h-96 w-[720px] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(251,191,36,0.18)_0%,transparent_70%)] transition-opacity duration-150 ${
+          isUrgent && !isFinalSecond && !isLocked ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+      <div
+        className={`pointer-events-none absolute -top-32 left-1/2 -translate-x-1/2 h-96 w-[720px] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(251,113,133,0.22)_0%,transparent_70%)] transition-opacity duration-150 ${
+          isFinalSecond && !isLocked ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
 
-      {/* Top Gameplay HUD */}
-      <header className="relative z-10 mx-auto w-full max-w-3xl px-4 pt-4 pb-2 sm:px-6 sm:pt-6">
+      {/* Top Arena HUD */}
+      <header className="relative z-10 mx-auto w-full max-w-4xl px-4 pt-4 pb-2 sm:px-6 sm:pt-6">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <GameLogo size="xs" decorative />
-            <span className="font-mono text-sm sm:text-base font-bold text-slate-100 tabular-nums shrink-0">
-              {questionIndex + 1} / {QUESTIONS_PER_ROUND}
+            <span className="font-mono text-sm sm:text-base font-extrabold text-slate-50 tabular-nums shrink-0">
+              {questionIndex + 1}
+              <span className="text-slate-500 font-semibold">/{QUESTIONS_PER_ROUND}</span>
             </span>
             <span className="text-slate-600" aria-hidden="true">
               ·
             </span>
-            <span className="text-xs sm:text-sm text-slate-400 truncate">
+            <span className="text-xs sm:text-sm font-medium text-slate-300 truncate">
               {isChallengeMatch
-                ? `Challenge · ${currentQuestion.category}`
-                : currentQuestion.category}
+                ? `1v1 Duel · ${currentQuestion.category}`
+                : isRankedMatch
+                  ? `Ranked · ${currentQuestion.category}`
+                  : currentQuestion.category}
             </span>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-            <div className="rounded-xl border border-white/[0.08] bg-[#081020] px-3 py-1.5 text-right">
-              <span className="text-[11px] text-slate-400 mr-1.5">Score</span>
-              <span className="font-mono text-sm sm:text-base font-bold text-[#4DA2FF] tabular-nums">
-                {currentScore}
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="rounded-xl border border-white/[0.1] bg-[#071124]/90 px-3 py-1.5 text-right">
+              <span className="text-[11px] font-medium text-slate-400 mr-1.5">
+                Locked
+              </span>
+              <span className="font-mono text-sm font-extrabold text-[#60B4FF] tabular-nums">
+                {answeredCount}/{QUESTIONS_PER_ROUND}
               </span>
             </div>
 
@@ -335,7 +370,7 @@ export function GameplayArena({
               type="button"
               onClick={onToggleMute}
               aria-label={isMuted ? 'Unmute sound effects' : 'Mute sound effects'}
-              className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl border border-white/[0.08] bg-[#081020] text-slate-300 hover:border-[#4DA2FF]/40 hover:text-slate-50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4DA2FF]"
+              className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl border border-white/[0.1] bg-[#071124]/90 text-slate-300 hover:border-[#4DA2FF]/45 hover:text-slate-50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4DA2FF]"
             >
               {isMuted ? (
                 <VolumeX className="h-4 w-4" />
@@ -356,7 +391,7 @@ export function GameplayArena({
               }}
               aria-label="Quit current round"
               title="Quit round (Esc)"
-              className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#081020] px-3 text-xs font-medium text-slate-300 hover:border-[#4DA2FF]/40 hover:text-slate-50 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4DA2FF]"
+              className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#071124]/90 px-3 text-xs font-semibold text-slate-300 hover:border-[#4DA2FF]/45 hover:text-slate-50 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4DA2FF]"
             >
               <LogOut className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Quit</span>
@@ -365,15 +400,15 @@ export function GameplayArena({
         </div>
 
         {confirmQuitChallenge && isChallengeMatch && (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-500/12 px-3.5 py-2 text-xs text-amber-100">
             <span>
-              Leaving forfeits your single attempt for this challenge.
+              Leaving forfeits your single attempt for this 1v1 challenge.
             </span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setConfirmQuitChallenge(false)}
-                className="cursor-pointer rounded-lg border border-white/[0.15] bg-[#081020] px-2.5 py-1 font-semibold text-slate-100"
+                className="cursor-pointer rounded-lg border border-white/[0.15] bg-[#071124] px-3 py-1 font-semibold text-slate-100"
               >
                 Keep Playing
               </button>
@@ -383,7 +418,7 @@ export function GameplayArena({
                   clearAllTimers();
                   onExit();
                 }}
-                className="cursor-pointer rounded-lg bg-rose-500 px-2.5 py-1 font-bold text-white"
+                className="cursor-pointer rounded-lg bg-rose-500 px-3 py-1 font-bold text-white"
               >
                 Forfeit &amp; Exit
               </button>
@@ -391,70 +426,67 @@ export function GameplayArena({
           </div>
         )}
 
-        {/* 10-step Question Progress Indicators */}
+        {/* 10-Step Telemetry Progress Rail */}
         <div
-          className="mt-3.5 grid grid-cols-10 gap-1.5"
+          className="mt-4 grid grid-cols-10 gap-1.5"
           aria-label={`Question ${questionIndex + 1} of ${QUESTIONS_PER_ROUND}`}
         >
           {Array.from({ length: QUESTIONS_PER_ROUND }).map((_, idx) => {
-            const pastRecord = records[idx];
-            let barClass = 'bg-slate-800/80';
+            const pastSub = submissions[idx];
+            let barClass = 'bg-white/[0.08]';
 
-            if (pastRecord) {
-              if (pastRecord.outcome === 'correct') {
-                barClass = 'bg-emerald-500';
-              } else if (pastRecord.outcome === 'incorrect') {
-                barClass = 'bg-rose-500';
-              } else {
-                barClass = 'bg-amber-500';
-              }
+            if (pastSub) {
+              barClass =
+                pastSub.selectedLabel !== null
+                  ? 'bg-[#22D3EE]'
+                  : 'bg-amber-500';
             } else if (idx === questionIndex) {
               barClass = isFinalSecond
-                ? 'bg-rose-400'
+                ? 'bg-rose-400 shadow-[0_0_12px_rgba(251,113,133,0.65)]'
                 : isUrgent
-                  ? 'bg-amber-400'
-                  : 'bg-[#4DA2FF]';
+                  ? 'bg-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.55)]'
+                  : 'bg-[#4DA2FF] shadow-[0_0_12px_rgba(77,162,255,0.55)]';
             }
 
             return (
               <div
                 key={idx}
-                className={`h-1.5 rounded-full transition-colors duration-150 ${barClass}`}
+                className={`h-2 rounded-full transition-colors duration-150 ${barClass}`}
               />
             );
           })}
         </div>
       </header>
 
-      {/* Main Playfield */}
-      <main className="relative z-10 mx-auto flex w-full max-w-3xl flex-1 flex-col justify-between px-4 py-3 sm:px-6 sm:py-5">
-        {/* Integrated 5-Second Circular Countdown & Linear Bar */}
+      {/* Main Arena Stage */}
+      <main className="relative z-10 mx-auto flex w-full max-w-4xl flex-1 flex-col justify-between px-4 py-3 sm:px-6 sm:py-6">
+        {/* Precision Countdown Dial & Lock Status */}
         <div className="flex flex-col items-center justify-center pt-1">
           <div
-            className={`relative flex h-24 w-24 sm:h-28 sm:w-28 items-center justify-center ${
+            className={`relative flex h-28 w-28 sm:h-32 sm:w-32 items-center justify-center ${
               isUrgent && !isLocked ? 'animate-subtle-urgency' : ''
             }`}
           >
             <svg
               className="h-full w-full -rotate-90"
-              viewBox="0 0 92 92"
+              viewBox="0 0 100 100"
               aria-hidden="true"
             >
               <circle
-                cx="46"
-                cy="46"
+                cx="50"
+                cy="50"
                 r={RING_RADIUS}
-                fill="rgba(8, 16, 32, 0.75)"
+                fill="rgba(7, 16, 34, 0.85)"
                 stroke="rgba(255, 255, 255, 0.08)"
-                strokeWidth="5.5"
+                strokeWidth="6"
               />
               <circle
-                cx="46"
-                cy="46"
+                cx="50"
+                cy="50"
                 r={RING_RADIUS}
                 fill="none"
                 stroke={ringStrokeColor}
-                strokeWidth="5.5"
+                strokeWidth="6"
                 strokeLinecap="round"
                 strokeDasharray={RING_CIRCUMFERENCE}
                 strokeDashoffset={strokeDashoffset}
@@ -462,13 +494,11 @@ export function GameplayArena({
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center">
               <span
-                className={`font-mono text-2xl sm:text-3xl font-bold tabular-nums leading-none ${
-                  activeFeedback
-                    ? activeFeedback.outcome === 'correct'
-                      ? 'text-emerald-400'
-                      : activeFeedback.outcome === 'incorrect'
-                        ? 'text-rose-400'
-                        : 'text-amber-400'
+                className={`font-mono text-3xl sm:text-4xl font-extrabold tabular-nums leading-none ${
+                  activeLocked
+                    ? activeLocked.timedOut
+                      ? 'text-amber-400'
+                      : 'text-cyan-300'
                     : isFinalSecond
                       ? 'text-rose-400'
                       : isUrgent
@@ -478,14 +508,14 @@ export function GameplayArena({
               >
                 {formatSeconds(remainingMs)}
               </span>
-              <span className="mt-1 text-[11px] font-medium text-slate-400">
-                sec
+              <span className="mt-1 text-[11px] font-semibold tracking-wider text-slate-400">
+                SEC
               </span>
             </div>
           </div>
 
-          {/* Synchronized Countdown Progress Bar */}
-          <div className="mt-3 w-full max-w-xs h-1 overflow-hidden rounded-full bg-white/[0.07]">
+          {/* Synchronized Sweep Bar */}
+          <div className="mt-3 w-full max-w-sm h-1.5 overflow-hidden rounded-full bg-white/[0.08]">
             <div
               className="h-full rounded-full transition-colors duration-150"
               style={{
@@ -496,50 +526,34 @@ export function GameplayArena({
             />
           </div>
 
-          {/* Fixed-height status line */}
+          {/* Fixed-height Status Indicator */}
           <div className="mt-2.5 h-6 flex items-center justify-center">
-            {activeFeedback ? (
+            {activeLocked ? (
               <div
                 role="status"
                 aria-live="polite"
-                className={`inline-flex items-center gap-1.5 text-sm font-semibold tabular-nums ${
-                  activeFeedback.outcome === 'correct'
-                    ? 'text-emerald-400'
-                    : activeFeedback.outcome === 'incorrect'
-                      ? 'text-rose-400'
-                      : 'text-amber-400'
+                className={`inline-flex items-center gap-1.5 text-sm font-bold tabular-nums ${
+                  activeLocked.timedOut ? 'text-amber-400' : 'text-cyan-300'
                 }`}
               >
-                {activeFeedback.outcome === 'correct' && (
+                {activeLocked.timedOut ? (
+                  <>
+                    <Clock className="h-4 w-4 shrink-0" />
+                    <span>Time&apos;s Up · +0 pts</span>
+                  </>
+                ) : (
                   <>
                     <CheckCircle2 className="h-4 w-4 shrink-0" />
                     <span>
-                      Correct · +100 pts (
-                      {(activeFeedback.responseTimeMs / 1000).toFixed(2)}s)
-                    </span>
-                  </>
-                )}
-                {activeFeedback.outcome === 'incorrect' && (
-                  <>
-                    <XCircle className="h-4 w-4 shrink-0" />
-                    <span>
-                      Incorrect · +0 pts · Answer: {activeFeedback.correctLabel}
-                    </span>
-                  </>
-                )}
-                {activeFeedback.outcome === 'timeout' && (
-                  <>
-                    <Clock className="h-4 w-4 shrink-0" />
-                    <span>
-                      Time&apos;s Up · +0 pts · Answer:{' '}
-                      {activeFeedback.correctLabel}
+                      Choice {activeLocked.selectedLabel} locked (
+                      {(activeLocked.elapsedMs / 1000).toFixed(2)}s)
                     </span>
                   </>
                 )}
               </div>
             ) : (
               <span
-                className={`text-xs font-medium ${
+                className={`text-xs font-semibold ${
                   isFinalSecond
                     ? 'text-rose-400'
                     : isUrgent
@@ -547,55 +561,56 @@ export function GameplayArena({
                       : 'text-slate-400'
                 }`}
               >
-                {isUrgent ? 'Final seconds — choose A, B, or C' : 'Select A, B, or C'}
+                {isUrgent
+                  ? 'Final seconds — choose A, B, or C'
+                  : 'Choose A, B, or C · Keys 1, 2, 3'}
               </span>
             )}
           </div>
         </div>
 
-        {/* Question Container */}
-        <div className="my-auto py-3">
-          <div className="rounded-2xl border border-white/[0.08] bg-gradient-to-b from-[#0B152A] to-[#070E1D] px-5 py-6 sm:px-8 sm:py-7 shadow-[0_18px_48px_rgba(0,0,0,0.45)] text-center">
-            <h2 className="font-display text-xl sm:text-2xl md:text-[27px] font-bold tracking-tight text-slate-50 text-balance leading-snug">
+        {/* Question Stage */}
+        <div key={currentQuestion.id} className="qf-animate-question my-auto py-3">
+          <div className="qf-surface-accent relative overflow-hidden rounded-3xl px-5 py-6 sm:px-10 sm:py-8 text-center">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 h-px w-40 bg-gradient-to-r from-transparent via-[#4DA2FF]/80 to-transparent"
+            />
+            <div className="text-xs font-medium text-slate-400 mb-2">
+              Question {questionIndex + 1} · {currentQuestion.difficulty}
+              {currentQuestion.projectName ? ` · ${currentQuestion.projectName}` : ''}
+            </div>
+            <h2 className="font-display text-xl sm:text-2xl md:text-[28px] font-bold tracking-tight text-slate-50 text-balance leading-snug">
               {currentQuestion.question}
             </h2>
           </div>
         </div>
 
-        {/* Three Tactile Answer Options */}
+        {/* Ergonomic Thumb-Zone Answer Cards */}
         <div
-          className="flex flex-col gap-3 pb-3 sm:pb-5"
+          className="flex flex-col gap-3 pb-3 sm:pb-6"
           role="group"
           aria-label="Answer options"
         >
           {currentQuestion.options.map((option) => {
-            const isSelected = activeFeedback?.selectedLabel === option.label;
-            const isTrueOption = activeFeedback?.correctLabel === option.label;
+            const isSelected = activeLocked?.selectedLabel === option.label;
 
             let cardStyle =
-              'border-white/[0.08] bg-[#081020] hover:border-[#4DA2FF]/65 hover:bg-[#0D1932] text-slate-100 shadow-[0_6px_20px_rgba(0,0,0,0.28)]';
+              'border-white/[0.1] bg-[#081328]/92 hover:-translate-y-0.5 hover:border-[#4DA2FF]/70 hover:bg-[#0D1C3A] text-slate-100 shadow-[0_8px_24px_rgba(2,6,18,0.35)]';
             let badgeStyle =
-              'border-white/[0.1] bg-[#040812] text-[#4DA2FF]';
+              'border-white/[0.12] bg-[#040915] text-[#60B4FF]';
 
-            if (activeFeedback) {
-              if (isSelected && activeFeedback.outcome === 'correct') {
+            if (activeLocked) {
+              if (isSelected) {
                 cardStyle =
-                  'border-emerald-500 bg-emerald-500/15 text-emerald-50';
+                  'border-[#22D3EE] bg-[#4DA2FF]/18 text-sky-50 shadow-[0_0_28px_rgba(34,211,238,0.22)]';
                 badgeStyle =
-                  'border-emerald-400 bg-emerald-500 text-slate-950';
-              } else if (isSelected && activeFeedback.outcome === 'incorrect') {
-                cardStyle = 'border-rose-500 bg-rose-500/15 text-rose-50';
-                badgeStyle = 'border-rose-400 bg-rose-500 text-slate-950';
-              } else if (isTrueOption) {
-                cardStyle =
-                  'border-emerald-500/70 bg-emerald-500/10 text-emerald-100';
-                badgeStyle =
-                  'border-emerald-500/70 bg-emerald-500/20 text-emerald-300';
+                  'border-[#22D3EE] bg-[#22D3EE] text-[#030712]';
               } else {
                 cardStyle =
-                  'border-white/[0.04] bg-[#060B16] text-slate-500 opacity-60';
+                  'border-white/[0.04] bg-[#050B18]/75 text-slate-500 opacity-55';
                 badgeStyle =
-                  'border-white/[0.06] bg-[#040812] text-slate-600';
+                  'border-white/[0.06] bg-[#030712] text-slate-600';
               }
             }
 
@@ -605,28 +620,26 @@ export function GameplayArena({
                 type="button"
                 disabled={isLocked}
                 onClick={() => handleSelectOption(option.label)}
-                className={`flex min-h-[60px] sm:min-h-[66px] w-full items-center gap-3.5 rounded-2xl border px-4 py-3 text-left transition-all duration-150 ${
+                className={`group flex min-h-[64px] sm:min-h-[70px] w-full items-center gap-3.5 rounded-2xl border px-4 py-3.5 text-left transition-all duration-150 ${
                   isLocked ? 'cursor-default' : 'cursor-pointer active:scale-[0.988]'
                 } ${cardStyle} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4DA2FF]`}
               >
                 <span
-                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border font-mono text-sm font-bold ${badgeStyle}`}
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border font-mono text-sm font-extrabold transition-colors duration-150 ${badgeStyle}`}
                 >
                   {option.label}
                 </span>
-                <span className="flex-1 text-sm sm:text-base font-medium leading-snug">
+                <span className="flex-1 text-sm sm:text-base font-semibold leading-snug">
                   {option.text}
                 </span>
-                {activeFeedback &&
-                  isSelected &&
-                  activeFeedback.outcome === 'correct' && (
-                    <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-400" />
-                  )}
-                {activeFeedback &&
-                  isSelected &&
-                  activeFeedback.outcome === 'incorrect' && (
-                    <XCircle className="h-5 w-5 shrink-0 text-rose-400" />
-                  )}
+                {!activeLocked && (
+                  <span className="hidden sm:inline-flex h-6 items-center rounded-md border border-white/[0.08] bg-[#040915] px-2 font-mono text-[11px] font-medium text-slate-500 group-hover:text-slate-300">
+                    {KEYCAP_NUMBER[option.label]}
+                  </span>
+                )}
+                {activeLocked && isSelected && (
+                  <CheckCircle2 className="h-5 w-5 shrink-0 text-[#22D3EE]" />
+                )}
               </button>
             );
           })}

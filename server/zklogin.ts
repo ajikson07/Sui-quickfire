@@ -15,6 +15,11 @@ import {
   upsertZkLoginPlayer,
 } from './db.ts';
 import { createRateLimiter } from './rateLimit.ts';
+import {
+  type GasSponsorshipStatus,
+  type SponsorServiceOptions,
+  getSponsorConfigStatus,
+} from './suiSponsor.ts';
 
 export const ZKLOGIN_SESSION_COOKIE_NAME = 'sq_zk_session';
 const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -52,6 +57,7 @@ export interface ZkLoginConfigStatus {
   callbackPath: string;
   network: string;
   missingEnvVars: string[];
+  gasSponsorship: GasSponsorshipStatus;
 }
 
 export interface ZkLoginRouterOptions {
@@ -59,6 +65,7 @@ export interface ZkLoginRouterOptions {
     idToken: string,
     expectedClientId: string,
   ) => Promise<VerifiedGoogleIdClaims>;
+  sponsorOptions?: SponsorServiceOptions;
 }
 
 interface JwksCacheEntry {
@@ -131,7 +138,9 @@ function getSessionSecret(): Buffer {
   return ephemeralSessionSecret;
 }
 
-export function getZkLoginConfigStatus(): ZkLoginConfigStatus {
+export function getZkLoginConfigStatus(
+  sponsorOptions?: SponsorServiceOptions,
+): ZkLoginConfigStatus {
   const enokiKey = getEnokiApiKey();
   const proverUrl = getZkLoginProverUrl();
   const proverMode: ZkLoginConfigStatus['proverMode'] = enokiKey
@@ -153,6 +162,7 @@ export function getZkLoginConfigStatus(): ZkLoginConfigStatus {
     callbackPath: '/auth/google/callback',
     network: (process.env.SUI_NETWORK || 'testnet').trim().toLowerCase() || 'testnet',
     missingEnvVars,
+    gasSponsorship: getSponsorConfigStatus(sponsorOptions),
   };
 }
 
@@ -192,13 +202,25 @@ export function resolveGoogleRedirectUri(
     }
     activeOrigin = new URL(requestedOrigin).origin;
   } else {
-    const originHeader = req?.header('origin');
-    if (originHeader && isAllowedOrigin(originHeader)) {
-      activeOrigin = new URL(originHeader).origin;
-    } else {
-      const appUrl = sanitizeEnvValue(process.env.APP_URL);
-      if (appUrl && isAllowedOrigin(appUrl)) {
-        activeOrigin = new URL(appUrl).origin;
+    const referer = req?.header('referer');
+    let refererOrigin: string | undefined;
+    if (referer) {
+      try {
+        refererOrigin = new URL(referer).origin;
+      } catch {
+        refererOrigin = undefined;
+      }
+    }
+    const candidates = [
+      req?.header('origin'),
+      refererOrigin,
+      sanitizeEnvValue(process.env.APP_URL),
+      sanitizeEnvValue(process.env.SHARED_APP_URL),
+    ];
+    for (const candidate of candidates) {
+      if (candidate && isAllowedOrigin(candidate)) {
+        activeOrigin = new URL(candidate).origin;
+        break;
       }
     }
   }
@@ -573,13 +595,14 @@ export function requireZkLogin(
 }
 
 function renderGoogleCallbackHtml(): string {
-  // Parses fragment (#id_token=...&state=...) strictly client-side in popup and posts back to opener.
+  // Parses fragment (#id_token=...&state=...) strictly client-side and posts back to opener,
+  // or redirects back into the app with a hash fragment when mobile browsers drop window.opener.
   return `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>SUI QUICKFIRE · Google zkLogin</title>
+    <title>SUI QUICKFIRE · zkLogin</title>
     <style>
       body {
         margin: 0;
@@ -603,12 +626,24 @@ function renderGoogleCallbackHtml(): string {
       }
       h1 { font-size: 18px; margin: 0 0 8px; }
       p { font-size: 14px; color: #94a3b8; margin: 0; line-height: 1.5; }
+      .btn {
+        display: none;
+        margin-top: 16px;
+        padding: 12px 18px;
+        border-radius: 12px;
+        background: linear-gradient(90deg, #4da2ff, #22d3ee);
+        color: #030712;
+        font-weight: 700;
+        font-size: 14px;
+        text-decoration: none;
+      }
     </style>
   </head>
   <body>
     <div class="card">
-      <h1 id="title">Completing Google zkLogin...</h1>
+      <h1 id="title">Completing zkLogin...</h1>
       <p id="desc">Returning securely to SUI QUICKFIRE...</p>
+      <a id="continueLink" class="btn" href="/">Continue to SUI QUICKFIRE</a>
     </div>
     <script>
       (function () {
@@ -618,33 +653,53 @@ function renderGoogleCallbackHtml(): string {
         var error = hashParams.get('error') || queryParams.get('error');
         var idToken = hashParams.get('id_token');
         var state = hashParams.get('state') || queryParams.get('state') || '';
+        var errorMessage = error === 'access_denied'
+          ? 'Google authorization was cancelled.'
+          : (error || 'Google sign-in did not return an ID token.');
 
-        if (window.opener && typeof window.opener.postMessage === 'function') {
-          if (idToken) {
-            window.opener.postMessage({
+        var payload = idToken
+          ? {
               type: 'GOOGLE_ZKLOGIN_OAUTH_SUCCESS',
               idToken: idToken,
               state: state
-            }, '*');
-          } else {
-            window.opener.postMessage({
+            }
+          : {
               type: 'GOOGLE_ZKLOGIN_OAUTH_ERROR',
               errorCode: error || 'MISSING_ID_TOKEN',
-              message: error === 'access_denied'
-                ? 'Google authorization was cancelled.'
-                : 'Google sign-in did not return an ID token.'
-            }, '*');
+              message: errorMessage
+            };
+
+        if (window.opener && typeof window.opener.postMessage === 'function') {
+          try {
+            window.opener.postMessage(payload, '*');
+            window.close();
+            return;
+          } catch (_err) {
+            // Fall through to BroadcastChannel / same-tab redirect
           }
-          window.close();
-          return;
         }
 
-        document.getElementById('title').textContent = idToken
-          ? 'Return to SUI QUICKFIRE'
-          : 'Google sign-in incomplete';
-        document.getElementById('desc').textContent = idToken
-          ? 'Please close this tab and use the popup window from SUI QUICKFIRE.'
-          : (error || 'Google sign-in could not be completed.');
+        if (typeof BroadcastChannel === 'function') {
+          try {
+            var bc = new BroadcastChannel('sui_quickfire_zklogin_oauth');
+            bc.postMessage(payload);
+            bc.close();
+          } catch (_bcErr) {
+            // Ignore BroadcastChannel restriction
+          }
+        }
+
+        var returnUrl = idToken
+          ? '/#zklogin_id_token=' + encodeURIComponent(idToken) +
+            (state ? '&zklogin_state=' + encodeURIComponent(state) : '')
+          : '/#zklogin_error=' + encodeURIComponent(errorMessage);
+
+        var link = document.getElementById('continueLink');
+        if (link) {
+          link.setAttribute('href', returnUrl);
+          link.style.display = 'inline-block';
+        }
+        window.location.replace(returnUrl);
       })();
     </script>
   </body>
@@ -663,7 +718,7 @@ export function createZkLoginRouter(options: ZkLoginRouterOptions = {}): Router 
   });
 
   router.get('/api/zklogin/status', (_req, res) => {
-    res.json(getZkLoginConfigStatus());
+    res.json(getZkLoginConfigStatus(options.sponsorOptions));
   });
 
   router.get('/api/zklogin/url', authRateLimiter, (req, res) => {
@@ -976,6 +1031,54 @@ export function createZkLoginRouter(options: ZkLoginRouterOptions = {}): Router 
     res.json({ ok: true });
   });
 
+  function normalizeAndValidateZkProof(raw: unknown): {
+    proofPoints: Record<string, unknown>;
+    issBase64Details: Record<string, unknown>;
+    headerBase64: string;
+    addressSeed?: string;
+  } | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return null;
+    }
+    const top = raw as Record<string, unknown>;
+    const candidate =
+      top.data && typeof top.data === 'object' && !Array.isArray(top.data)
+        ? (top.data as Record<string, unknown>)
+        : top;
+
+    const proofPoints = candidate.proofPoints;
+    const issBase64Details = candidate.issBase64Details;
+    const headerBase64 = candidate.headerBase64;
+
+    if (
+      !proofPoints ||
+      typeof proofPoints !== 'object' ||
+      Array.isArray(proofPoints) ||
+      !issBase64Details ||
+      typeof issBase64Details !== 'object' ||
+      Array.isArray(issBase64Details) ||
+      typeof headerBase64 !== 'string' ||
+      headerBase64.trim().length === 0
+    ) {
+      return null;
+    }
+
+    const normalized: {
+      proofPoints: Record<string, unknown>;
+      issBase64Details: Record<string, unknown>;
+      headerBase64: string;
+      addressSeed?: string;
+    } = {
+      proofPoints: proofPoints as Record<string, unknown>,
+      issBase64Details: issBase64Details as Record<string, unknown>,
+      headerBase64: headerBase64.trim(),
+    };
+    if (typeof candidate.addressSeed === 'string' && candidate.addressSeed.trim()) {
+      normalized.addressSeed = candidate.addressSeed.trim();
+    }
+    return normalized;
+  }
+
   router.post(
     '/api/sui/zklogin/prove',
     authRateLimiter,
@@ -1041,8 +1144,22 @@ export function createZkLoginRouter(options: ZkLoginRouterOptions = {}): Router 
             });
             return;
           }
-          const proofData = (enokiJson.data ?? enokiJson) as Record<string, unknown>;
-          res.json(proofData);
+          const validatedProof = normalizeAndValidateZkProof(enokiJson);
+          if (!validatedProof) {
+            console.warn(
+              '[zkLogin] Enoki prover returned incomplete proof payload. Keys:',
+              Object.keys(enokiJson),
+            );
+            res.status(502).json({
+              error: 'ZKLOGIN_PROVER_INCOMPLETE',
+              message: extractEnokiErrorMessage(
+                enokiJson,
+                'Signing proof service returned an incomplete payload. Please sign out, sign in with zkLogin again, and retry.',
+              ),
+            });
+            return;
+          }
+          res.json(validatedProof);
           return;
         } catch (err) {
           res.status(502).json({
@@ -1087,7 +1204,22 @@ export function createZkLoginRouter(options: ZkLoginRouterOptions = {}): Router 
           });
           return;
         }
-        res.json(data);
+        const validatedProof = normalizeAndValidateZkProof(data);
+        if (!validatedProof) {
+          console.warn(
+            '[zkLogin] Configured prover returned incomplete proof payload. Keys:',
+            Object.keys(data),
+          );
+          res.status(502).json({
+            error: 'ZKLOGIN_PROVER_INCOMPLETE',
+            message:
+              typeof data.message === 'string' && data.message.trim()
+                ? data.message
+                : 'Signing proof service returned an incomplete payload. Verify ZKLOGIN_PROVER_URL and try signing in with zkLogin again.',
+          });
+          return;
+        }
+        res.json(validatedProof);
       } catch (err) {
         res.status(502).json({
           error: 'ZKLOGIN_PROVER_UNREACHABLE',

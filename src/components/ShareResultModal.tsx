@@ -11,7 +11,13 @@ import {
   X,
 } from 'lucide-react';
 import { createFriendChallenge } from '../api/client';
-import type { PlayerProfile, RoundResult } from '../types/game';
+import { shortenSuiAddress } from '../sui/constants';
+import type {
+  OnChainPlayerProfile,
+  PlayerProfile,
+  RoundResult,
+  ZkLoginSessionState,
+} from '../types/game';
 import {
   type RenderedResultCard,
   buildChallengeUrl,
@@ -30,6 +36,8 @@ import { ModalShell, SegmentedTabs } from './ui/QuickfireUI';
 interface ShareResultModalProps {
   result: RoundResult;
   player: PlayerProfile | null;
+  zkLogin?: ZkLoginSessionState;
+  onChainProfile?: OnChainPlayerProfile | null;
   inviteUrl?: string | null;
   initialCard: RenderedResultCard | null;
   onClose: () => void;
@@ -40,14 +48,22 @@ type ShareModalTab = 'card' | 'discord';
 export function ShareResultModal({
   result,
   player,
+  zkLogin,
+  onChainProfile = null,
   inviteUrl = null,
   initialCard,
   onClose,
 }: ShareResultModalProps) {
+  const defaultFallbackName =
+    player?.effectiveDisplayName ??
+    (onChainProfile?.displayName?.trim() &&
+    onChainProfile.displayName.trim().toLowerCase() !== 'sui player'
+      ? onChainProfile.displayName.trim()
+      : zkLogin?.suiAddress
+        ? `Sui ${shortenSuiAddress(zkLogin.suiAddress, 4, 8)}`
+        : '');
   const [activeTab, setActiveTab] = useState<ShareModalTab>('card');
-  const [playerName, setPlayerName] = useState(
-    () => player?.effectiveDisplayName ?? '',
-  );
+  const [playerName, setPlayerName] = useState(() => defaultFallbackName);
   const [renderedCard, setRenderedCard] = useState<RenderedResultCard | null>(
     initialCard,
   );
@@ -66,8 +82,7 @@ export function ShareResultModal({
   const [challengeError, setChallengeError] = useState<string | null>(null);
 
   const shareUrl = inviteUrl?.trim() || getShareAppUrl();
-  const effectivePlayerName =
-    playerName.trim() || player?.effectiveDisplayName || '';
+  const effectivePlayerName = playerName.trim() || defaultFallbackName;
   const shareText = buildShareMessage(result, {
     playerName: effectivePlayerName,
     shareUrl,
@@ -81,7 +96,7 @@ export function ShareResultModal({
     playerName: effectivePlayerName,
     gameUrl: shareUrl,
     challengeUrl: attachedChallengeUrl,
-    challengeCreatorName: player?.effectiveDisplayName ?? effectivePlayerName,
+    challengeCreatorName: defaultFallbackName || effectivePlayerName,
   });
 
   const supportsImageShare = canNativeShareImageFile(
@@ -90,10 +105,9 @@ export function ShareResultModal({
 
   // Re-render portrait 1080x1350 PNG whenever identity/link changes (unless initialCard matches default)
   useEffect(() => {
-    const defaultName = player?.effectiveDisplayName ?? '';
     if (
       initialCard &&
-      playerName.trim() === defaultName.trim()
+      playerName.trim() === defaultFallbackName.trim()
     ) {
       setRenderedCard(initialCard);
       setIsRendering(false);
@@ -105,6 +119,9 @@ export function ShareResultModal({
     const timer = window.setTimeout(() => {
       const options = cardOptionsFromPlayer(player, {
         playerName: playerName.trim(),
+        suiAddress: player?.suiAddress ?? zkLogin?.suiAddress ?? null,
+        customAvatarPreset:
+          player?.customAvatarPreset ?? onChainProfile?.avatarPreset,
         shareUrl,
       });
       renderResultCardPng(result, options)
@@ -125,7 +142,16 @@ export function ShareResultModal({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [playerName, player, result, initialCard, shareUrl]);
+  }, [
+    defaultFallbackName,
+    onChainProfile?.avatarPreset,
+    playerName,
+    player,
+    result,
+    initialCard,
+    shareUrl,
+    zkLogin?.suiAddress,
+  ]);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {

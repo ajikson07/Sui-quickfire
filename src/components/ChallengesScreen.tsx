@@ -1129,21 +1129,31 @@ export function ChallengesScreen({
                     </div>
                   </div>
                 </div>
-                {onChainDetail.canClaimWinBadge && (
+                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                   <button
                     type="button"
-                    disabled={onChainBusyAction !== null}
-                    onClick={() => void handleClaimWinBadge(onChainDetail.challengeId)}
-                    className="inline-flex min-h-[42px] shrink-0 cursor-pointer items-center gap-2 rounded-xl bg-amber-400 px-4 text-xs font-extrabold text-slate-950 hover:bg-amber-300 disabled:opacity-60 whitespace-nowrap"
+                    onClick={() => openOnChainShareModal(onChainDetail)}
+                    className="inline-flex min-h-[42px] shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-amber-300/45 bg-amber-400/15 px-4 text-xs font-extrabold text-amber-200 hover:bg-amber-400/25 whitespace-nowrap"
                   >
-                    {onChainBusyAction === 'claim_badge' ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Award className="h-3.5 w-3.5" />
-                    )}
-                    <span>Claim Win Badge On-Chain</span>
+                    <ImageIcon className="h-3.5 w-3.5" />
+                    <span>Share Winner Graphic</span>
                   </button>
-                )}
+                  {onChainDetail.canClaimWinBadge && (
+                    <button
+                      type="button"
+                      disabled={onChainBusyAction !== null}
+                      onClick={() => void handleClaimWinBadge(onChainDetail.challengeId)}
+                      className="inline-flex min-h-[42px] shrink-0 cursor-pointer items-center gap-2 rounded-xl bg-amber-400 px-4 text-xs font-extrabold text-slate-950 hover:bg-amber-300 disabled:opacity-60 whitespace-nowrap"
+                    >
+                      {onChainBusyAction === 'claim_badge' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Award className="h-3.5 w-3.5" />
+                      )}
+                      <span>Claim Win Badge On-Chain</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1226,7 +1236,11 @@ export function ChallengesScreen({
                     className="inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#4DA2FF] to-[#38BDF8] px-4 text-xs font-extrabold text-[#030712] hover:brightness-110 whitespace-nowrap shrink-0"
                   >
                     <ImageIcon className="h-3.5 w-3.5" />
-                    <span>Share Graphic</span>
+                    <span>
+                      {onChainDetail.status === 'completed'
+                        ? 'Share Winner Graphic'
+                        : 'Share Graphic'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -1646,20 +1660,30 @@ export function ChallengesScreen({
                 </div>
 
                 {detail.status === 'completed' && detail.winner && (
-                  <div className="rounded-2xl border border-emerald-400/35 bg-emerald-500/10 px-5 py-4 flex items-center gap-3">
-                    <Trophy className="h-6 w-6 text-amber-300 shrink-0" />
-                    <div>
-                      <div className="font-display text-lg font-extrabold text-slate-50">
-                        {detail.winner === 'tie'
-                          ? "It's a Tie!"
-                          : detail.winner === 'creator'
-                            ? `${detail.creator.effectiveDisplayName} Wins!`
-                            : `${detail.opponent?.effectiveDisplayName ?? 'Opponent'} Wins!`}
-                      </div>
-                      <div className="text-xs text-slate-300">
-                        Both players completed identical 10-question, 5-second verified rounds.
+                  <div className="rounded-2xl border border-amber-400/35 bg-gradient-to-r from-amber-500/12 via-emerald-500/10 to-[#4DA2FF]/10 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <Trophy className="h-6 w-6 text-amber-300 shrink-0" />
+                      <div>
+                        <div className="font-display text-lg font-extrabold text-slate-50">
+                          {detail.winner === 'tie'
+                            ? "It's a Tie!"
+                            : detail.winner === 'creator'
+                              ? `${detail.creator.effectiveDisplayName} Wins!`
+                              : `${detail.opponent?.effectiveDisplayName ?? 'Opponent'} Wins!`}
+                        </div>
+                        <div className="text-xs text-slate-300">
+                          Both players completed identical 10-question, 5-second verified rounds.
+                        </div>
                       </div>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => openFriendShareModal(detail)}
+                      className="inline-flex min-h-[42px] shrink-0 cursor-pointer items-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 via-amber-400 to-[#4DA2FF] px-4 text-xs font-extrabold text-[#030712] hover:brightness-110 whitespace-nowrap"
+                    >
+                      <ImageIcon className="h-3.5 w-3.5" />
+                      <span>Share Winner Graphic</span>
+                    </button>
                   </div>
                 )}
 

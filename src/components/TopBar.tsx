@@ -17,7 +17,12 @@ import {
   X,
 } from 'lucide-react';
 import { shortenSuiAddress } from '../sui/constants';
-import type { GameView, PlayerProfile, ZkLoginSessionState } from '../types/game';
+import type {
+  GameView,
+  OnChainPlayerProfile,
+  PlayerProfile,
+  ZkLoginSessionState,
+} from '../types/game';
 import { BrandMark } from './BrandMark';
 import { DiscordMark } from './DiscordMark';
 import { PlayerAvatar } from './PlayerAvatar';
@@ -27,6 +32,7 @@ interface TopBarProps {
   currentView: GameView;
   player: PlayerProfile | null;
   zkLogin: ZkLoginSessionState;
+  onChainProfile?: OnChainPlayerProfile | null;
   isConnectingDiscord: boolean;
   isConnectingZkLogin: boolean;
   onNavigate: (view: GameView) => void;
@@ -51,6 +57,7 @@ export function TopBar({
   currentView,
   player,
   zkLogin,
+  onChainProfile = null,
   isConnectingDiscord,
   isConnectingZkLogin,
   onNavigate,
@@ -92,15 +99,27 @@ export function TopBar({
 
   const isSignedIn = Boolean(player || (zkLogin.authenticated && zkLogin.suiAddress));
 
-  const triggerLabel = player
-    ? player.effectiveDisplayName
-    : zkLogin.authenticated && zkLogin.suiAddress
-      ? shortenSuiAddress(zkLogin.suiAddress, 4, 8)
-      : 'Sign In';
+  const onChainCustomName =
+    onChainProfile?.displayName?.trim() &&
+    onChainProfile.displayName.trim().toLowerCase() !== 'sui player'
+      ? onChainProfile.displayName.trim()
+      : null;
+
+  const resolvedDisplayName =
+    player?.effectiveDisplayName ??
+    onChainCustomName ??
+    (zkLogin.authenticated && zkLogin.suiAddress
+      ? `Sui ${shortenSuiAddress(zkLogin.suiAddress, 4, 8)}`
+      : null);
+
+  const resolvedPreset =
+    player?.customAvatarPreset ?? onChainProfile?.avatarPreset ?? 'sui_droplet';
+
+  const triggerLabel = resolvedDisplayName ?? 'Sign In';
 
   return (
     <>
-      <header className="relative md:sticky md:top-0 z-30 border-b border-white/[0.08] bg-[#030712]/90 backdrop-blur-md">
+      <header className="relative md:sticky md:top-0 z-30 border-b border-white/[0.08] bg-[#030712] md:bg-[#030712]/90 md:backdrop-blur-md">
         <div className="mx-auto flex h-14 md:h-16 max-w-6xl items-center justify-between gap-4 md:gap-8 px-4 sm:px-6">
           {/* Zone 1: Single-line Brand Wordmark */}
           <button
@@ -152,22 +171,22 @@ export function TopBar({
                     : 'border-[#4DA2FF]/45 bg-[#4DA2FF]/12 text-[#7CC0FF] hover:bg-[#4DA2FF]/22 hover:text-white'
                 }`}
               >
-                {player ? (
+                {isSignedIn && resolvedDisplayName ? (
                   <PlayerAvatar
-                    displayName={player.effectiveDisplayName}
-                    discordAvatarUrl={player.discordAvatarUrl}
-                    avatarUrl={player.avatarUrl}
-                    preset={player.customAvatarPreset}
+                    displayName={resolvedDisplayName}
+                    discordAvatarUrl={player?.discordAvatarUrl ?? null}
+                    avatarUrl={player?.avatarUrl ?? null}
+                    preset={resolvedPreset}
                     size="sm"
                   />
-                ) : zkLogin.authenticated ? (
-                  <SuiLogo size={14} color="#4DA2FF" />
                 ) : (
                   <User className="h-3.5 w-3.5 text-[#4DA2FF]" />
                 )}
                 <span
-                  className={`max-w-[116px] truncate ${
-                    !player && zkLogin.authenticated ? 'font-mono' : ''
+                  className={`max-w-[132px] truncate ${
+                    !player && !onChainCustomName && zkLogin.authenticated
+                      ? 'font-mono'
+                      : ''
                   }`}
                 >
                   {triggerLabel}
@@ -193,13 +212,25 @@ export function TopBar({
                         onClick={() => handleNav('PROFILE')}
                         className="flex items-center gap-2.5 text-left min-w-0 flex-1 cursor-pointer"
                       >
-                        <SuiLogo size={15} color="#4DA2FF" />
+                        <PlayerAvatar
+                          displayName={
+                            resolvedDisplayName ??
+                            shortenSuiAddress(zkLogin.suiAddress, 4, 8)
+                          }
+                          discordAvatarUrl={player?.discordAvatarUrl ?? null}
+                          avatarUrl={player?.avatarUrl ?? null}
+                          preset={resolvedPreset}
+                          size="sm"
+                        />
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1 text-[11px] font-semibold text-sky-200">
-                            <ShieldCheck className="h-3 w-3 text-[#4DA2FF]" />
-                            <span>Sui Account</span>
+                          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100 truncate">
+                            <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#4DA2FF]" />
+                            <span className="truncate">
+                              {resolvedDisplayName ??
+                                shortenSuiAddress(zkLogin.suiAddress, 4, 8)}
+                            </span>
                           </div>
-                          <div className="font-mono text-xs text-slate-300 truncate">
+                          <div className="font-mono text-[11px] text-slate-400 truncate">
                             {shortenSuiAddress(zkLogin.suiAddress, 4, 8)}
                           </div>
                         </div>
@@ -237,7 +268,7 @@ export function TopBar({
                   )}
 
                   {/* Discord Identity Row */}
-                  {player ? (
+                  {player && player.discordLinked ? (
                     <div className="rounded-xl border border-white/[0.08] bg-[#040915] px-3 py-2.5 flex items-center justify-between gap-2">
                       <button
                         type="button"
@@ -257,8 +288,8 @@ export function TopBar({
                           </div>
                           <div className="text-[11px] text-slate-400 truncate">
                             {player.discordUsername
-                              ? `@${player.discordUsername} · Profile`
-                              : 'View Full Profile'}
+                              ? `@${player.discordUsername} · Discord`
+                              : 'Discord Linked'}
                           </div>
                         </div>
                       </button>
@@ -268,8 +299,8 @@ export function TopBar({
                           setAccountMenuOpen(false);
                           onLogout();
                         }}
-                        aria-label={player.discordLinked ? 'Disconnect Discord' : 'Sign Out'}
-                        title={player.discordLinked ? 'Disconnect Discord' : 'Sign Out'}
+                        aria-label="Disconnect Discord"
+                        title="Disconnect Discord"
                         className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/[0.08] text-slate-400 hover:border-rose-500/40 hover:text-rose-300 transition-colors"
                       >
                         <LogOut className="h-3.5 w-3.5" />
@@ -404,7 +435,7 @@ export function TopBar({
       {/* Fixed Thumb-Zone Bottom Navigation Bar on Mobile (<= 8% viewport height) */}
       <nav
         aria-label="Mobile thumb navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-white/[0.1] bg-[#040915]/92 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-white/[0.1] bg-[#040915] pb-[env(safe-area-inset-bottom)]"
       >
         <div className="grid grid-cols-5 h-14 items-center">
           {(

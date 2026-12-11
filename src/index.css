@@ -30,40 +30,49 @@
 
 /* Subtle architectural ocean-grid & depth backdrop for main shell */
 .qf-arena-backdrop {
+  background-color: #030712;
   background-image:
-    radial-gradient(ellipse 80% 50% at 50% -12%, rgba(77, 162, 255, 0.14), transparent 70%),
-    radial-gradient(ellipse 55% 45% at 88% 15%, rgba(34, 211, 238, 0.07), transparent 72%),
-    linear-gradient(to right, rgba(148, 163, 184, 0.03) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(148, 163, 184, 0.03) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 44px 44px, 44px 44px;
+    radial-gradient(ellipse 90% 48% at 50% -10%, rgba(77, 162, 255, 0.14), transparent 70%),
+    radial-gradient(ellipse 55% 40% at 88% 12%, rgba(34, 211, 238, 0.06), transparent 72%);
+  background-repeat: no-repeat;
 }
 
-/* Primary elevated surface: single-depth glass-slate with crisp top highlight */
+@media (min-width: 768px) {
+  .qf-arena-backdrop {
+    background-image:
+      radial-gradient(ellipse 80% 50% at 50% -12%, rgba(77, 162, 255, 0.14), transparent 70%),
+      radial-gradient(ellipse 55% 45% at 88% 15%, rgba(34, 211, 238, 0.07), transparent 72%),
+      linear-gradient(to right, rgba(148, 163, 184, 0.03) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(148, 163, 184, 0.03) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 44px 44px, 44px 44px;
+    background-repeat: no-repeat, no-repeat, repeat, repeat;
+  }
+}
+
+/* Primary elevated surface: single-depth opaque-slate with crisp top highlight */
 .qf-surface {
-  background: linear-gradient(180deg, rgba(11, 22, 44, 0.92) 0%, rgba(6, 13, 28, 0.96) 100%);
-  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: linear-gradient(180deg, #0b162c 0%, #060d1c 100%);
+  border: 1px solid rgba(148, 163, 184, 0.16);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 24px 64px rgba(2, 6, 18, 0.55);
+    0 12px 28px rgba(2, 6, 18, 0.45);
 }
 
 .qf-surface-accent {
-  background: linear-gradient(180deg, rgba(12, 27, 56, 0.94) 0%, rgba(6, 13, 28, 0.97) 100%);
+  background: linear-gradient(180deg, #0c1b38 0%, #060d1c 100%);
   border: 1px solid rgba(77, 162, 255, 0.28);
   box-shadow:
     inset 0 1px 0 rgba(125, 211, 252, 0.12),
-    0 24px 64px rgba(2, 6, 18, 0.55);
+    0 12px 28px rgba(2, 6, 18, 0.45);
 }
 
-/* Compositor-only micro-animations (transform & opacity only, <= 200ms routine) */
+/* Compositor-safe micro-animations (<= 200ms routine; avoid page-level transform layers on mobile GPUs) */
 @keyframes qf-enter-up {
   from {
     opacity: 0;
-    transform: translateY(8px);
   }
   to {
     opacity: 1;
-    transform: none;
   }
 }
 
@@ -102,7 +111,7 @@
 }
 
 .qf-animate-enter {
-  animation: qf-enter-up 180ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: qf-enter-up 150ms ease-out backwards;
 }
 
 .qf-animate-question {

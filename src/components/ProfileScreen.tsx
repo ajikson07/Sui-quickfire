@@ -75,13 +75,13 @@ interface ProfileScreenProps {
   zkLogin: ZkLoginSessionState;
   onChainProfile: OnChainPlayerProfile | null;
   proverConfigured: boolean;
+  gasSponsorshipEnabled?: boolean;
   games: PersistedGameSummary[];
   playerInvite: PlayerInviteSummary | null;
   isLoadingHistory: boolean;
   isConnectingDiscord: boolean;
   isConnectingZkLogin: boolean;
   retryingRoundId?: string | null;
-  pendingGuestCount: number;
   onRetryRecordRound?: (roundId: string) => void;
   onConnectDiscord: () => void;
   onConnectZkLogin: () => void;
@@ -90,9 +90,16 @@ interface ProfileScreenProps {
   onUpdateProfile: (payload: {
     customDisplayName: string | null;
     customAvatarPreset: AvatarPresetId;
-  }) => Promise<void>;
+  }) => Promise<{
+    onChainSyncStatus?: 'synced' | 'skipped' | 'failed';
+    onChainError?: string;
+  } | void>;
+  onSyncProfileToSui?: () => Promise<{
+    status: 'synced' | 'skipped' | 'failed';
+    digest?: string;
+    error?: string;
+  }>;
   onPlayerProfileUpdated?: (next: PlayerProfile) => void;
-  onOpenMigration: () => void;
   onLogout: () => Promise<void>;
   onStartGame: () => void;
   onOpenLeaderboard: () => void;
@@ -148,21 +155,21 @@ export function ProfileScreen({
   zkLogin,
   onChainProfile,
   proverConfigured,
+  gasSponsorshipEnabled = false,
   games,
   playerInvite,
   isLoadingHistory,
   isConnectingDiscord,
   isConnectingZkLogin,
   retryingRoundId = null,
-  pendingGuestCount,
   onRetryRecordRound,
   onConnectDiscord,
   onConnectZkLogin,
   onLogoutZkLogin,
   onRefreshOnChainProfile,
   onUpdateProfile,
+  onSyncProfileToSui,
   onPlayerProfileUpdated,
-  onOpenMigration,
   onLogout,
   onStartGame,
   onOpenLeaderboard,
@@ -179,6 +186,12 @@ export function ProfileScreen({
   const [profileError, setProfileError] = useState<string | null>(null);
   const [profileSavedNote, setProfileSavedNote] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (isEditing || !player) return;
+    setDraftName(player.customDisplayName ?? '');
+    setDraftPreset(player.customAvatarPreset);
+  }, [isEditing, player]);
 
   const [inviteCopied, setInviteCopied] = useState<'link' | 'discord' | null>(
     null,
@@ -289,6 +302,34 @@ export function ProfileScreen({
         err instanceof Error
           ? err.message
           : 'Unable to link Discord handle to your Sui profile.',
+      );
+    } finally {
+      setSuiBusyAction(null);
+    }
+  };
+
+  const handleSyncIdentityOnChain = async () => {
+    if (!onSyncProfileToSui || !zkLogin.authenticated || !zkLogin.suiAddress) return;
+    setSuiActionError(null);
+    setSuiTxDigest(null);
+    setSuiBusyAction('sync_identity');
+    try {
+      const outcome = await onSyncProfileToSui();
+      if (outcome.digest) {
+        setSuiTxDigest(outcome.digest);
+      }
+      if (outcome.status === 'failed' || (outcome.status === 'skipped' && outcome.error)) {
+        setSuiActionError(
+          outcome.error || 'Unable to sync display name to Sui right now.',
+        );
+      } else if (outcome.status === 'synced') {
+        setProfileSavedNote('Display name and emblem synced to Sui Testnet.');
+      }
+    } catch (err) {
+      setSuiActionError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to sync display name to Sui right now.',
       );
     } finally {
       setSuiBusyAction(null);
@@ -448,12 +489,20 @@ export function ProfileScreen({
 
     setIsSavingProfile(true);
     try {
-      await onUpdateProfile({
+      const result = await onUpdateProfile({
         customDisplayName: trimmed.length > 0 ? trimmed : null,
         customAvatarPreset: draftPreset,
       });
       setIsEditing(false);
-      setProfileSavedNote('Profile preferences updated.');
+      if (result && result.onChainSyncStatus === 'synced') {
+        setProfileSavedNote('Profile preferences saved and synced to Sui.');
+      } else if (result && result.onChainSyncStatus === 'failed') {
+        setProfileSavedNote(
+          `Profile preferences saved. On-chain Sui sync could not complete yet (${result.onChainError || 'retry from Sui Account below'}).`,
+        );
+      } else {
+        setProfileSavedNote('Profile preferences updated.');
+      }
     } catch (err) {
       setProfileError(
         err instanceof Error ? err.message : 'Unable to save profile changes.',
@@ -505,6 +554,46 @@ export function ProfileScreen({
       />
 
       {/* Unified Player Identity & Career Stats */}
+      {!player && zkLogin.authenticated && zkLogin.suiAddress && (
+        <SurfacePanel accent>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-4 min-w-0">
+              <PlayerAvatar
+                displayName={
+                  onChainProfile?.displayName ??
+                  `Sui ${shortenSuiAddress(zkLogin.suiAddress, 4, 8)}`
+                }
+                discordAvatarUrl={null}
+                avatarUrl={null}
+                preset={onChainProfile?.avatarPreset ?? 'sui_droplet'}
+                size="lg"
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#60B4FF]">
+                  <SuiLogo size={13} color="#4DA2FF" />
+                  <span>zkLogin Verified</span>
+                </div>
+                <h1 className="mt-1 font-display text-xl sm:text-3xl font-extrabold tracking-tight text-slate-50 break-words">
+                  {onChainProfile?.displayName ??
+                    `Sui ${shortenSuiAddress(zkLogin.suiAddress, 4, 8)}`}
+                </h1>
+                <div className="mt-1 font-mono text-xs text-slate-400">
+                  {shortenSuiAddress(zkLogin.suiAddress, 4, 8)}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onStartGame}
+              className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#4DA2FF] to-[#22D3EE] px-4 text-xs font-extrabold text-[#030712] hover:brightness-110 shrink-0"
+            >
+              <span>Play New Round</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </SurfacePanel>
+      )}
+
       {player && (
         <SurfacePanel accent>
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 border-b border-white/[0.08] pb-6">
@@ -548,7 +637,7 @@ export function ProfileScreen({
                   )}
                 </div>
 
-                <h1 className="mt-1 font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-50 truncate">
+                <h1 className="mt-1 font-display text-xl sm:text-3xl font-extrabold tracking-tight text-slate-50 break-words">
                   {player.effectiveDisplayName}
                 </h1>
 
@@ -862,30 +951,6 @@ export function ProfileScreen({
               <span>1v1 Challenges</span>
             </button>
           </div>
-
-          {pendingGuestCount > 0 && (
-            <AlertBanner
-              tone="info"
-              className="mt-5"
-              action={
-                <button
-                  type="button"
-                  onClick={onOpenMigration}
-                  className="inline-flex h-9 cursor-pointer items-center rounded-lg border border-[#4DA2FF]/45 bg-[#4DA2FF]/20 px-3 text-xs font-bold text-sky-100 hover:bg-[#4DA2FF]/30 whitespace-nowrap"
-                >
-                  Review &amp; Migrate
-                </button>
-              }
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <History className="h-3.5 w-3.5 text-[#4DA2FF] shrink-0" />
-                <span>
-                  You have {pendingGuestCount} unmigrated guest{' '}
-                  {pendingGuestCount === 1 ? 'round' : 'rounds'} stored locally on this device.
-                </span>
-              </span>
-            </AlertBanner>
-          )}
         </SurfacePanel>
       )}
 
@@ -996,8 +1061,15 @@ export function ProfileScreen({
                           ? `${(Number(suiBalanceMist) / 1_000_000_000).toFixed(4)} SUI`
                           : 'Checking...'}
                     </strong>
-                    {suiBalanceMist === 0n &&
-                      ' (0 SUI — get SUI gas to submit transactions)'}
+                    {gasSponsorshipEnabled ? (
+                      <span className="text-emerald-300">
+                        {' '}
+                        (Sponsored Gas active — 0 SUI needed)
+                      </span>
+                    ) : (
+                      suiBalanceMist === 0n &&
+                      ' (0 SUI — get SUI gas to submit transactions)'
+                    )}
                   </span>
                   <button
                     type="button"
@@ -1006,17 +1078,19 @@ export function ProfileScreen({
                   >
                     Refresh
                   </button>
-                  {suiBalanceMist !== null && suiBalanceMist < 20_000_000n && (
-                    <a
-                      href={`https://faucet.sui.io/?address=${encodeURIComponent(zkLogin.suiAddress)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-semibold text-[#60B4FF] hover:underline"
-                    >
-                      <span>Get SUI Gas</span>
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
+                  {!gasSponsorshipEnabled &&
+                    suiBalanceMist !== null &&
+                    suiBalanceMist < 20_000_000n && (
+                      <a
+                        href={`https://faucet.sui.io/?address=${encodeURIComponent(zkLogin.suiAddress)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-[#60B4FF] hover:underline"
+                      >
+                        <span>Get SUI Gas</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
                 </div>
                 {!proverConfigured && (
                   <span className="text-amber-300">
@@ -1065,6 +1139,33 @@ export function ProfileScreen({
                         ? ` · Linked Discord: @${onChainProfile.discordHandle}`
                         : ''}
                     </span>
+                    {player && (
+                      <div className="flex items-center gap-2">
+                        <span>
+                          On-chain name:{' '}
+                          <strong className="text-slate-200">
+                            {onChainProfile.displayName}
+                          </strong>
+                        </span>
+                        {(onChainProfile.displayName !== player.effectiveDisplayName ||
+                          onChainProfile.avatarPreset !== player.customAvatarPreset) &&
+                          onSyncProfileToSui && (
+                            <button
+                              type="button"
+                              disabled={suiBusyAction !== null}
+                              onClick={() => void handleSyncIdentityOnChain()}
+                              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-[#4DA2FF]/45 bg-[#4DA2FF]/15 px-2.5 text-[11px] font-bold text-[#88C7FF] hover:bg-[#4DA2FF]/25 disabled:opacity-60"
+                            >
+                              {suiBusyAction === 'sync_identity' ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <RotateCcw className="h-3 w-3" />
+                              )}
+                              <span>Sync Name &amp; Style to Sui</span>
+                            </button>
+                          )}
+                      </div>
+                    )}
                   </div>
 
                   <StatBar

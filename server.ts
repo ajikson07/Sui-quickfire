@@ -56,7 +56,13 @@ export async function createApp(options?: {
 
   app.use(createAuthRouter());
   app.use(createGamesRouter());
-  app.use(createZkLoginRouter(options?.zkLoginOptions));
+  app.use(
+    createZkLoginRouter({
+      ...options?.zkLoginOptions,
+      sponsorOptions:
+        options?.zkLoginOptions?.sponsorOptions ?? options?.suiOptions?.sponsorOptions,
+    }),
+  );
   app.use(createSuiRouter(options?.suiOptions));
 
   // Never fall through unmatched /api or /auth endpoints to SPA HTML

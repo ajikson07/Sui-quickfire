@@ -11,6 +11,7 @@ import {
   deleteAuthSession,
   getPlayerBySessionToken,
   reconcileDiscordExchangeWithZkLogin,
+  unlinkDiscordFromPlayer,
   upsertDiscordPlayer,
 } from './db.ts';
 import { createRateLimiter } from './rateLimit.ts';
@@ -108,6 +109,29 @@ function getExplicitRedirectUris(): string[] {
   return uris;
 }
 
+function getExplicitGoogleRedirectOrigins(): string[] {
+  const raw = sanitizeEnvValue(process.env.GOOGLE_REDIRECT_URI);
+  if (!raw) return [];
+  const origins: string[] = [];
+  for (const part of raw.split(',')) {
+    const candidate = sanitizeEnvValue(part);
+    if (!candidate) continue;
+    try {
+      const parsed = new URL(candidate);
+      if (
+        parsed.protocol === 'https:' ||
+        (parsed.protocol === 'http:' &&
+          (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'))
+      ) {
+        origins.push(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed URI entries
+    }
+  }
+  return origins;
+}
+
 function normalizeAllowedOrigin(
   originCandidate: string | undefined,
 ): string | null {
@@ -129,18 +153,18 @@ function normalizeAllowedOrigin(
     }
 
     const configuredOrigins = getConfiguredAppOrigins();
-    const explicitOrigins = new Set(
-      getExplicitRedirectUris().map((uri) => new URL(uri).origin),
-    );
+    const explicitOrigins = new Set([
+      ...getExplicitRedirectUris().map((uri) => new URL(uri).origin),
+      ...getExplicitGoogleRedirectOrigins(),
+    ]);
 
     if (
       configuredOrigins.has(parsed.origin) ||
-      explicitOrigins.has(parsed.origin)
+      explicitOrigins.has(parsed.origin) ||
+      parsed.hostname === 'ai.studio' ||
+      parsed.hostname.endsWith('.ai.studio') ||
+      parsed.hostname.endsWith('.run.app')
     ) {
-      return parsed.origin;
-    }
-
-    if (configuredOrigins.size === 0 && parsed.hostname.endsWith('.run.app')) {
       return parsed.origin;
     }
 
@@ -744,6 +768,27 @@ export function createAuthRouter(): Router {
       player,
     });
   });
+
+  router.post(
+    '/api/auth/discord/unlink',
+    requireAuth,
+    (req: AuthenticatedRequest, res) => {
+      const player = req.player!;
+      try {
+        const updated = unlinkDiscordFromPlayer(player.id);
+        res.json({ player: updated });
+      } catch (err) {
+        if (err instanceof AccountLinkConflictError) {
+          res.status(400).json({
+            error: 'DISCORD_UNLINK_REQUIRES_ZKLOGIN',
+            message: err.message,
+          });
+          return;
+        }
+        throw err;
+      }
+    },
+  );
 
   router.post('/api/auth/logout', (req, res) => {
     const { token, source } = extractSessionToken(req);

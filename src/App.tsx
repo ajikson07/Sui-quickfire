@@ -21,9 +21,9 @@ import {
   issueVerifierRound,
   logoutSession,
   logoutZkLoginSession,
-  migrateGuestGames,
   startAuthenticatedRound,
   startChallengeRound,
+  unlinkDiscordAccount,
   updatePlayerProfile,
   updateRoundOnChainStatus,
   verifyVerifierRound,
@@ -31,7 +31,6 @@ import {
 import { AboutScreen } from './components/AboutScreen';
 import { ChallengesScreen } from './components/ChallengesScreen';
 import { GameplayArena } from './components/GameplayArena';
-import { GuestMigrationModal } from './components/GuestMigrationModal';
 import { HistoryScreen } from './components/HistoryScreen';
 import { HomeScreen } from './components/HomeScreen';
 import { HowToPlayScreen } from './components/HowToPlayScreen';
@@ -51,13 +50,16 @@ import {
   buildCreateProfileTx,
   buildSubmitChallengeScoreTx,
   buildSubmitVerifiedRoundTx,
+  buildUpdateProfilePreferencesTx,
 } from './sui/transactions';
 import {
   attachVerifiedZkLoginCredentials,
   checkEphemeralSigningReadiness,
   clearZkLoginClientCredentials,
   executeZkLoginTransaction,
+  getPendingZkLoginMaxEpoch,
   getTestnetSuiBalanceMist,
+  hasActiveEphemeralSigningSession,
   prepareEphemeralZkLoginAuth,
 } from './sui/zkloginClient';
 import type {
@@ -84,6 +86,46 @@ import { buildInviteUrl } from './utils/share';
 
 const PENDING_CHALLENGE_STORAGE_KEY = 'sq_pending_challenge_id';
 const PENDING_INVITE_STORAGE_KEY = 'sq_pending_invite_code';
+const PENDING_ATTESTATIONS_STORAGE_KEY = 'sq_pending_challenge_attestations_v1';
+const PENDING_CHALLENGE_SUBMIT_KEY = 'sq_pending_challenge_submit_id';
+
+function loadStoredPendingAttestations(): Record<
+  string,
+  ChallengeScoreAttestationPayload
+> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw =
+      window.sessionStorage.getItem(PENDING_ATTESTATIONS_STORAGE_KEY) ??
+      window.localStorage.getItem(PENDING_ATTESTATIONS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, ChallengeScoreAttestationPayload>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function persistStoredPendingAttestations(
+  next: Record<string, ChallengeScoreAttestationPayload>,
+): void {
+  if (typeof window === 'undefined') return;
+  const keys = Object.keys(next);
+  const serialized = keys.length > 0 ? JSON.stringify(next) : null;
+  for (const store of [window.sessionStorage, window.localStorage]) {
+    try {
+      if (!serialized) {
+        store.removeItem(PENDING_ATTESTATIONS_STORAGE_KEY);
+      } else {
+        store.setItem(PENDING_ATTESTATIONS_STORAGE_KEY, serialized);
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
+  }
+}
 
 function extractInviteCodeFromLocation(): string | null {
   if (typeof window === 'undefined') return null;
@@ -131,7 +173,10 @@ function isAllowedPostMessageOrigin(origin: string): boolean {
   try {
     const parsed = new URL(origin);
     return (
-      (parsed.protocol === 'https:' && parsed.hostname.endsWith('.run.app')) ||
+      (parsed.protocol === 'https:' &&
+        (parsed.hostname.endsWith('.run.app') ||
+          parsed.hostname.endsWith('.ai.studio') ||
+          parsed.hostname === 'ai.studio')) ||
       parsed.hostname === 'localhost' ||
       parsed.hostname === '127.0.0.1'
     );
@@ -201,13 +246,14 @@ export default function App() {
     expiresAtMs: null,
   });
   const [zkProverConfigured, setZkProverConfigured] = useState(false);
+  const [gasSponsorEnabled, setGasSponsorEnabled] = useState(false);
   const [onChainProfile, setOnChainProfile] =
     useState<OnChainPlayerProfile | null>(null);
   const [isConnectingZkLogin, setIsConnectingZkLogin] = useState(false);
   const [onChainRefreshNonce, setOnChainRefreshNonce] = useState(0);
   const [pendingOnChainAttestations, setPendingOnChainAttestations] = useState<
     Record<string, ChallengeScoreAttestationPayload>
-  >({});
+  >(() => loadStoredPendingAttestations());
 
   // Challenges state
   const [selectedChallengeId, setSelectedChallengeId] = useState<string | null>(
@@ -243,14 +289,6 @@ export default function App() {
   } | null>(null);
   const [isRetryingChallengeSave, setIsRetryingChallengeSave] = useState(false);
   const [challengeRefreshNonce, setChallengeRefreshNonce] = useState(0);
-
-  // Guest-to-account migration modal state
-  const [pendingMigrationRounds, setPendingMigrationRounds] = useState<
-    StoredGameSummary[]
-  >([]);
-  const [showMigrationModal, setShowMigrationModal] = useState(false);
-  const [isMigrating, setIsMigrating] = useState(false);
-  const [migrationError, setMigrationError] = useState<string | null>(null);
 
   const popupMonitorRef = useRef<number | null>(null);
   const zkPopupMonitorRef = useRef<number | null>(null);
@@ -295,6 +333,34 @@ export default function App() {
       try {
         const res = await fetchOnChainProfile(targetAddr);
         setOnChainProfile(res.profile);
+        if (res.profile) {
+          const onChainHasCustomName =
+            Boolean(res.profile.displayName?.trim()) &&
+            !res.profile.displayName.trim().startsWith('Sui 0x') &&
+            res.profile.displayName.trim().toLowerCase() !== 'sui player';
+          const onChainHasCustomPreset =
+            res.profile.avatarPreset !== 'sui_droplet';
+          if (onChainHasCustomName || onChainHasCustomPreset) {
+            fetchCurrentZkLoginSession()
+              .then((zk) => {
+                if (zk.authenticated && zk.player) {
+                  const hydratedPlayer = zk.player;
+                  setPlayer((prev) => {
+                    if (!prev) return hydratedPlayer;
+                    if (
+                      prev.customDisplayName !== hydratedPlayer.customDisplayName ||
+                      prev.customAvatarPreset !== hydratedPlayer.customAvatarPreset ||
+                      prev.effectiveDisplayName !== hydratedPlayer.effectiveDisplayName
+                    ) {
+                      return hydratedPlayer;
+                    }
+                    return prev;
+                  });
+                }
+              })
+              .catch(() => {});
+          }
+        }
         return res.profile;
       } catch {
         return null;
@@ -305,11 +371,12 @@ export default function App() {
 
   const restorePendingChallengeDestination = useCallback(() => {
     try {
-      const pendingId = window.sessionStorage.getItem(
-        PENDING_CHALLENGE_STORAGE_KEY,
-      );
+      const pendingId =
+        window.sessionStorage.getItem(PENDING_CHALLENGE_STORAGE_KEY) ??
+        window.localStorage.getItem(PENDING_CHALLENGE_STORAGE_KEY);
       if (pendingId) {
         window.sessionStorage.removeItem(PENDING_CHALLENGE_STORAGE_KEY);
+        window.localStorage.removeItem(PENDING_CHALLENGE_STORAGE_KEY);
         setSelectedChallengeId(pendingId);
         setView('CHALLENGES');
         syncChallengeUrl(pendingId);
@@ -320,7 +387,7 @@ export default function App() {
   }, []);
 
   const loadAuthenticatedState = useCallback(
-    async (profile: PlayerProfile, offerMigrationPrompt: boolean) => {
+    async (profile: PlayerProfile, _offerPrompt = false) => {
       setPlayer(profile);
       setIsLoadingHistory(true);
       try {
@@ -345,18 +412,6 @@ export default function App() {
         if (inviteRes?.invite) {
           setPlayerInvite(inviteRes.invite);
         }
-
-        if (offerMigrationPrompt) {
-          const migrationKey =
-            historyRes.player.discordUserId ?? historyRes.player.id;
-          const pending =
-            localHistoryRepository.getPendingMigrationRounds(migrationKey);
-          if (pending.length > 0) {
-            setPendingMigrationRounds(pending);
-            setMigrationError(null);
-            setShowMigrationModal(true);
-          }
-        }
       } catch {
         // Keep current profile even if history refresh hits a transient failure
       } finally {
@@ -364,6 +419,102 @@ export default function App() {
       }
     },
     [],
+  );
+
+  const submitChallengeAttestationRef = useRef<
+    ((
+      challengeId: string,
+      attestation: ChallengeScoreAttestationPayload,
+      overrideAddress?: string | null,
+    ) => Promise<string | null>) | null
+  >(null);
+
+  const finalizeZkLoginOAuth = useCallback(
+    async (idToken: string, state?: string) => {
+      clearZkPopupMonitor();
+      setAuthError(null);
+      setIsConnectingZkLogin(true);
+      try {
+        const session = await createZkLoginSession({
+          idToken,
+          state,
+          maxEpoch: pendingZkMaxEpochRef.current ?? getPendingZkLoginMaxEpoch(),
+        });
+        attachVerifiedZkLoginCredentials({
+          jwt: idToken,
+          userSalt: session.userSalt,
+          suiAddress: session.suiAddress,
+        });
+        setZkLogin({
+          authenticated: true,
+          suiAddress: session.suiAddress,
+          maxEpoch: session.maxEpoch,
+          expiresAtMs: session.expiresAtMs,
+        });
+        void refreshOnChainProfile(session.suiAddress);
+        if (session.player) {
+          await loadAuthenticatedState(session.player, true);
+        }
+        restorePendingChallengeDestination();
+
+        if (pendingAutoRecordRoundIdRef.current) {
+          const pendingRoundId = pendingAutoRecordRoundIdRef.current;
+          pendingAutoRecordRoundIdRef.current = null;
+          void submitRoundOnChainRef.current?.(pendingRoundId, undefined, {
+            syncResultsBanner: true,
+            overrideAddress: session.suiAddress,
+          });
+        }
+
+        let pendingChallengeSubmitId: string | null = null;
+        try {
+          pendingChallengeSubmitId =
+            window.sessionStorage.getItem(PENDING_CHALLENGE_SUBMIT_KEY) ??
+            window.localStorage.getItem(PENDING_CHALLENGE_SUBMIT_KEY);
+          window.sessionStorage.removeItem(PENDING_CHALLENGE_SUBMIT_KEY);
+          window.localStorage.removeItem(PENDING_CHALLENGE_SUBMIT_KEY);
+        } catch {
+          pendingChallengeSubmitId = null;
+        }
+        if (pendingChallengeSubmitId) {
+          const stored = loadStoredPendingAttestations();
+          const attestationToSubmit = stored[pendingChallengeSubmitId];
+          if (attestationToSubmit) {
+            setSelectedChallengeId(pendingChallengeSubmitId);
+            setView('CHALLENGES');
+            syncChallengeUrl(pendingChallengeSubmitId);
+            setChallengeActionError(null);
+            try {
+              await submitChallengeAttestationRef.current?.(
+                pendingChallengeSubmitId,
+                attestationToSubmit,
+                session.suiAddress,
+              );
+            } catch (txErr) {
+              setChallengeActionError(
+                txErr instanceof Error
+                  ? `Score verified (${attestationToSubmit.payload.score}/1,000), but on-chain submission failed: ${txErr.message}`
+                  : 'Score verified, but on-chain submission needs retry.',
+              );
+            }
+          }
+        }
+      } catch (err) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Failed to finalize zkLogin session.',
+        );
+      } finally {
+        setIsConnectingZkLogin(false);
+      }
+    },
+    [
+      clearZkPopupMonitor,
+      loadAuthenticatedState,
+      refreshOnChainProfile,
+      restorePendingChallengeDestination,
+    ],
   );
 
   // Initial session hydration (Discord + zkLogin + Verifier metadata)
@@ -374,6 +525,24 @@ export default function App() {
       const params = new URLSearchParams(window.location.search);
       const fallbackCode = params.get('discord_code');
       const fallbackError = params.get('discord_error');
+
+      const rawHash = window.location.hash.startsWith('#')
+        ? window.location.hash.slice(1)
+        : window.location.hash;
+      const hashParams = new URLSearchParams(rawHash);
+      const hashZkIdToken = hashParams.get('zklogin_id_token');
+      const hashZkState = hashParams.get('zklogin_state') ?? undefined;
+      const hashZkError = hashParams.get('zklogin_error');
+
+      if (hashZkIdToken || hashZkError || hashZkState) {
+        hashParams.delete('zklogin_id_token');
+        hashParams.delete('zklogin_state');
+        hashParams.delete('zklogin_error');
+        const nextHash = hashParams.toString();
+        const cleanHashUrl = `${window.location.pathname}${window.location.search}${nextHash ? `#${nextHash}` : ''}`;
+        window.history.replaceState({}, document.title, cleanHashUrl);
+      }
+
       const challengeFromUrl = extractChallengeIdFromLocation();
       const inviteFromUrl = extractInviteCodeFromLocation();
 
@@ -412,6 +581,9 @@ export default function App() {
       if (fallbackError && active) {
         setAuthError(fallbackError);
       }
+      if (hashZkError && active) {
+        setAuthError(hashZkError);
+      }
 
       fetchVerifierHealth()
         .then((health) => {
@@ -425,9 +597,15 @@ export default function App() {
         .then((zkStatus) => {
           if (active) {
             setZkProverConfigured(zkStatus.proverConfigured);
+            setGasSponsorEnabled(Boolean(zkStatus.gasSponsorship?.enabled));
           }
         })
         .catch(() => {});
+
+      if (hashZkIdToken && active) {
+        await finalizeZkLoginOAuth(hashZkIdToken, hashZkState);
+        return;
+      }
 
       let zkHydratedPlayer: PlayerProfile | null = null;
       try {
@@ -486,16 +664,16 @@ export default function App() {
   }, [
     clearPopupMonitor,
     clearZkPopupMonitor,
+    finalizeZkLoginOAuth,
     loadAuthenticatedState,
     refreshOnChainProfile,
     restorePendingChallengeDestination,
   ]);
 
-  // Listen for OAuth completion postMessages (Discord + Google zkLogin)
+  // Listen for OAuth completion postMessages & BroadcastChannel (Discord + Google zkLogin)
   useEffect(() => {
-    const handleMessage = async (event: MessageEvent) => {
-      if (!isAllowedPostMessageOrigin(event.origin)) return;
-      const data = event.data as
+    const processOAuthPayload = async (
+      data:
         | {
             type?: string;
             authCode?: string;
@@ -503,7 +681,8 @@ export default function App() {
             state?: string;
             message?: string;
           }
-        | undefined;
+        | undefined,
+    ) => {
       if (!data || typeof data.type !== 'string') return;
 
       if (data.type === 'DISCORD_OAUTH_SUCCESS' && data.authCode) {
@@ -532,47 +711,7 @@ export default function App() {
           data.message || 'Discord authentication was not completed.',
         );
       } else if (data.type === 'GOOGLE_ZKLOGIN_OAUTH_SUCCESS' && data.idToken) {
-        clearZkPopupMonitor();
-        setAuthError(null);
-        setIsConnectingZkLogin(true);
-        try {
-          const session = await createZkLoginSession({
-            idToken: data.idToken,
-            state: data.state,
-            maxEpoch: pendingZkMaxEpochRef.current,
-          });
-          attachVerifiedZkLoginCredentials({
-            jwt: data.idToken,
-            userSalt: session.userSalt,
-            suiAddress: session.suiAddress,
-          });
-          setZkLogin({
-            authenticated: true,
-            suiAddress: session.suiAddress,
-            maxEpoch: session.maxEpoch,
-            expiresAtMs: session.expiresAtMs,
-          });
-          void refreshOnChainProfile(session.suiAddress);
-          if (session.player) {
-            await loadAuthenticatedState(session.player, true);
-          }
-          if (pendingAutoRecordRoundIdRef.current) {
-            const pendingRoundId = pendingAutoRecordRoundIdRef.current;
-            pendingAutoRecordRoundIdRef.current = null;
-            void submitRoundOnChainRef.current?.(pendingRoundId, undefined, {
-              syncResultsBanner: true,
-              overrideAddress: session.suiAddress,
-            });
-          }
-        } catch (err) {
-          setAuthError(
-            err instanceof Error
-              ? err.message
-              : 'Failed to finalize zkLogin session.',
-          );
-        } finally {
-          setIsConnectingZkLogin(false);
-        }
+        await finalizeZkLoginOAuth(data.idToken, data.state);
       } else if (data.type === 'GOOGLE_ZKLOGIN_OAUTH_ERROR') {
         clearZkPopupMonitor();
         setIsConnectingZkLogin(false);
@@ -582,13 +721,34 @@ export default function App() {
       }
     };
 
+    const handleMessage = (event: MessageEvent) => {
+      if (!isAllowedPostMessageOrigin(event.origin)) return;
+      void processOAuthPayload(event.data);
+    };
+
     window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel === 'function') {
+      try {
+        channel = new BroadcastChannel('sui_quickfire_zklogin_oauth');
+        channel.onmessage = (event) => {
+          void processOAuthPayload(event.data);
+        };
+      } catch {
+        channel = null;
+      }
+    }
+
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      channel?.close();
+    };
   }, [
     clearPopupMonitor,
     clearZkPopupMonitor,
+    finalizeZkLoginOAuth,
     loadAuthenticatedState,
-    refreshOnChainProfile,
     restorePendingChallengeDestination,
   ]);
 
@@ -612,8 +772,13 @@ export default function App() {
             PENDING_CHALLENGE_STORAGE_KEY,
             explicitChallengeId,
           );
+          window.localStorage.setItem(
+            PENDING_CHALLENGE_STORAGE_KEY,
+            explicitChallengeId,
+          );
         } else {
           window.sessionStorage.removeItem(PENDING_CHALLENGE_STORAGE_KEY);
+          window.localStorage.removeItem(PENDING_CHALLENGE_STORAGE_KEY);
         }
       } catch {
         // Ignore storage errors
@@ -628,10 +793,8 @@ export default function App() {
         );
 
         if (!authWindow) {
-          setIsConnectingDiscord(false);
-          setAuthError(
-            'Pop-up window was blocked by your browser. Allow pop-ups for this site to connect Discord.',
-          );
+          // Mobile browsers that block pop-ups redirect back cleanly via ?discord_code=...
+          window.location.assign(url);
           return;
         }
 
@@ -682,10 +845,8 @@ export default function App() {
       );
 
       if (!authWindow) {
-        setIsConnectingZkLogin(false);
-        setAuthError(
-          'Pop-up window was blocked by your browser. Allow pop-ups to sign in with zkLogin.',
-        );
+        // Mobile browsers blocking pop-ups fall back cleanly to same-tab redirect & hash callback
+        window.location.assign(url);
         return;
       }
 
@@ -723,13 +884,12 @@ export default function App() {
     setOnChainProfile(null);
     setPendingAttestation(null);
     setPendingOnChainAttestations({});
+    persistStoredPendingAttestations({});
     if (!player?.discordLinked) {
       await logoutSession().catch(() => {});
       setPlayer(null);
       setPersistedGames([]);
       setPlayerInvite(null);
-      setPendingMigrationRounds([]);
-      setShowMigrationModal(false);
       if (view === 'PROFILE') {
         setView('HOME');
       }
@@ -743,8 +903,6 @@ export default function App() {
     setPlayer(null);
     setPersistedGames([]);
     setPlayerInvite(null);
-    setPendingMigrationRounds([]);
-    setShowMigrationModal(false);
     setActiveSessionId(null);
     setActiveChallengeId(null);
     setPendingSoloRetry(null);
@@ -754,6 +912,122 @@ export default function App() {
     }
   }, [view, zkLogin.authenticated]);
 
+  const handleDisconnectDiscord = useCallback(async () => {
+    if (zkLogin.authenticated && player?.zkLoginLinked) {
+      const { player: updated } = await unlinkDiscordAccount();
+      setPlayer(updated);
+      fetchPlayerHistory()
+        .then((h) => {
+          setPersistedGames(h.games);
+          setPlayer(h.player);
+        })
+        .catch(() => {});
+      return;
+    }
+    await handleLogout();
+  }, [handleLogout, player?.zkLoginLinked, zkLogin.authenticated]);
+
+  const syncPreferencesToSuiChain = useCallback(
+    async (
+      targetPlayer: PlayerProfile,
+      options?: { createIfMissing?: boolean },
+    ): Promise<{
+      status: 'synced' | 'skipped' | 'failed';
+      digest?: string;
+      error?: string;
+    }> => {
+      if (!zkLogin.authenticated || !zkLogin.suiAddress) {
+        return { status: 'skipped' };
+      }
+      if (!zkProverConfigured) {
+        return {
+          status: 'skipped',
+          error: 'On-chain zkLogin signing is not configured.',
+        };
+      }
+      const targetAddress = zkLogin.suiAddress;
+      const currentOnChain =
+        onChainProfile?.owner.toLowerCase() === targetAddress.toLowerCase()
+          ? onChainProfile
+          : await refreshOnChainProfile(targetAddress);
+
+      if (
+        currentOnChain?.profileId &&
+        currentOnChain.displayName === targetPlayer.effectiveDisplayName &&
+        currentOnChain.avatarPreset === targetPlayer.customAvatarPreset
+      ) {
+        return { status: 'synced' };
+      }
+
+      const readiness = await checkEphemeralSigningReadiness(targetAddress);
+      if (!readiness.ready) {
+        return { status: 'skipped', error: readiness.message };
+      }
+
+      if (!gasSponsorEnabled) {
+        try {
+          const balance = await getTestnetSuiBalanceMist(targetAddress);
+          if (balance === 0n) {
+            return {
+              status: 'skipped',
+              error: '0 SUI gas balance — top up Testnet SUI to sync on-chain.',
+            };
+          }
+        } catch {
+          // Proceed if balance pre-check RPC glitches transiently
+        }
+      }
+
+      try {
+        if (!currentOnChain?.profileId) {
+          if (!options?.createIfMissing) {
+            return { status: 'skipped' };
+          }
+          const createTx = buildCreateProfileTx({
+            displayName: targetPlayer.effectiveDisplayName,
+            avatarPreset: targetPlayer.customAvatarPreset,
+          });
+          const { digest } = await executeZkLoginTransaction({
+            tx: createTx,
+            senderAddress: targetAddress,
+          });
+          await refreshOnChainProfile(targetAddress);
+          setOnChainRefreshNonce((prev) => prev + 1);
+          return { status: 'synced', digest };
+        }
+
+        const tx = buildUpdateProfilePreferencesTx({
+          profileId: currentOnChain.profileId,
+          displayName: targetPlayer.effectiveDisplayName,
+          avatarPreset: targetPlayer.customAvatarPreset,
+        });
+        const { digest } = await executeZkLoginTransaction({
+          tx,
+          senderAddress: targetAddress,
+        });
+        await refreshOnChainProfile(targetAddress);
+        setOnChainRefreshNonce((prev) => prev + 1);
+        return { status: 'synced', digest };
+      } catch (err) {
+        return {
+          status: 'failed',
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Unable to sync profile preferences to Sui.',
+        };
+      }
+    },
+    [
+      gasSponsorEnabled,
+      onChainProfile,
+      refreshOnChainProfile,
+      zkLogin.authenticated,
+      zkLogin.suiAddress,
+      zkProverConfigured,
+    ],
+  );
+
   const handleUpdateProfile = useCallback(
     async (payload: {
       customDisplayName: string | null;
@@ -761,46 +1035,14 @@ export default function App() {
     }) => {
       const { player: updated } = await updatePlayerProfile(payload);
       setPlayer(updated);
+      const syncOutcome = await syncPreferencesToSuiChain(updated);
+      return {
+        onChainSyncStatus: syncOutcome.status,
+        onChainError: syncOutcome.error,
+      };
     },
-    [],
+    [syncPreferencesToSuiChain],
   );
-
-  const handleMigrateGuestHistory = useCallback(async () => {
-    if (!player || pendingMigrationRounds.length === 0) return;
-    setIsMigrating(true);
-    setMigrationError(null);
-
-    try {
-      const response = await migrateGuestGames(pendingMigrationRounds);
-      localHistoryRepository.markIdsHandledForDiscordUser(
-        player.discordUserId ?? player.id,
-        pendingMigrationRounds.map((item) => item.id),
-      );
-      setPlayer(response.player);
-      setPersistedGames(response.games);
-      setPendingMigrationRounds([]);
-      setShowMigrationModal(false);
-    } catch (err) {
-      setMigrationError(
-        err instanceof Error
-          ? err.message
-          : 'Failed to migrate local rounds. Your local history has not been modified.',
-      );
-    } finally {
-      setIsMigrating(false);
-    }
-  }, [pendingMigrationRounds, player]);
-
-  const handleSkipMigration = useCallback(() => {
-    if (player && pendingMigrationRounds.length > 0) {
-      localHistoryRepository.markIdsHandledForDiscordUser(
-        player.discordUserId ?? player.id,
-        pendingMigrationRounds.map((item) => item.id),
-      );
-      setPendingMigrationRounds([]);
-    }
-    setShowMigrationModal(false);
-  }, [pendingMigrationRounds, player]);
 
   const handleToggleMute = useCallback(() => {
     setIsMuted((prev) => {
@@ -942,6 +1184,12 @@ export default function App() {
   const handleStartOnChainChallengePlay = useCallback(
     async (challengeId: string) => {
       if (!zkLogin.authenticated || !zkLogin.suiAddress) {
+        try {
+          window.sessionStorage.setItem(PENDING_CHALLENGE_STORAGE_KEY, challengeId);
+          window.localStorage.setItem(PENDING_CHALLENGE_STORAGE_KEY, challengeId);
+        } catch {
+          // Ignore storage error
+        }
         void handleConnectZkLogin();
         return;
       }
@@ -949,6 +1197,19 @@ export default function App() {
       setChallengeActionError(null);
       setIsStartingChallenge(true);
       try {
+        const readiness = await checkEphemeralSigningReadiness(zkLogin.suiAddress);
+        if (!readiness.ready) {
+          try {
+            window.sessionStorage.setItem(PENDING_CHALLENGE_STORAGE_KEY, challengeId);
+            window.localStorage.setItem(PENDING_CHALLENGE_STORAGE_KEY, challengeId);
+          } catch {
+            // Ignore storage error
+          }
+          setChallengeActionError(readiness.message);
+          void handleConnectZkLogin();
+          return;
+        }
+
         const issued = await issueVerifierRound({
           mode: 'challenge',
           challengeId,
@@ -1109,31 +1370,33 @@ export default function App() {
         return;
       }
 
-      try {
-        const balanceMist = await getTestnetSuiBalanceMist(targetAddress);
-        if (balanceMist === 0n) {
-          const gasMsg = `Your Sui address (${targetAddress.slice(0, 10)}...) currently holds 0 SUI for gas. Request gas and retry — your verified score is already saved.`;
-          await updateRoundOnChainStatus(roundId, 'delayed', gasMsg).catch(
-            () => {},
-          );
-          if (syncBanner) {
-            setOnChainTxState({
-              status: 'delayed',
-              digest: null,
-              error: gasMsg,
-              delayReason: 'gas',
-            });
+      if (!gasSponsorEnabled) {
+        try {
+          const balanceMist = await getTestnetSuiBalanceMist(targetAddress);
+          if (balanceMist === 0n) {
+            const gasMsg = `Your Sui address (${targetAddress.slice(0, 10)}...) currently holds 0 SUI for gas. Request gas and retry — your verified score is already saved.`;
+            await updateRoundOnChainStatus(roundId, 'delayed', gasMsg).catch(
+              () => {},
+            );
+            if (syncBanner) {
+              setOnChainTxState({
+                status: 'delayed',
+                digest: null,
+                error: gasMsg,
+                delayReason: 'gas',
+              });
+            }
+            fetchPlayerHistory()
+              .then((h) => {
+                setPersistedGames(h.games);
+                setPlayer(h.player);
+              })
+              .catch(() => {});
+            return;
           }
-          fetchPlayerHistory()
-            .then((h) => {
-              setPersistedGames(h.games);
-              setPlayer(h.player);
-            })
-            .catch(() => {});
-          return;
+        } catch {
+          // Proceed if balance pre-check RPC glitches transiently
         }
-      } catch {
-        // Proceed if balance pre-check RPC glitches transiently
       }
 
       inFlightRecordRoundsRef.current.add(roundId);
@@ -1247,6 +1510,7 @@ export default function App() {
     },
     [
       ensureOnChainProfileId,
+      gasSponsorEnabled,
       handleConnectZkLogin,
       onChainProfile?.profileId,
       refreshOnChainProfile,
@@ -1263,11 +1527,13 @@ export default function App() {
     async (
       challengeId: string,
       attestation: ChallengeScoreAttestationPayload,
+      overrideAddress?: string | null,
     ): Promise<string | null> => {
-      if (!zkLogin.authenticated || !zkLogin.suiAddress) {
+      const senderAddress = overrideAddress ?? zkLogin.suiAddress;
+      if (!senderAddress || (!overrideAddress && !zkLogin.authenticated)) {
         throw new Error('zkLogin sign-in required.');
       }
-      const profileId = await ensureOnChainProfileId();
+      const profileId = await ensureOnChainProfileId(senderAddress);
       const tx = buildSubmitChallengeScoreTx({
         challengeId,
         profileId,
@@ -1275,16 +1541,17 @@ export default function App() {
       });
       const { digest } = await executeZkLoginTransaction({
         tx,
-        senderAddress: zkLogin.suiAddress,
+        senderAddress,
       });
       setPendingOnChainAttestations((prev) => {
         const next = { ...prev };
         delete next[challengeId];
+        persistStoredPendingAttestations(next);
         return next;
       });
       setOnChainRefreshNonce((prev) => prev + 1);
       setChallengeRefreshNonce((prev) => prev + 1);
-      await refreshOnChainProfile(zkLogin.suiAddress);
+      await refreshOnChainProfile(senderAddress);
       return digest;
     },
     [
@@ -1294,6 +1561,10 @@ export default function App() {
       zkLogin.suiAddress,
     ],
   );
+
+  useEffect(() => {
+    submitChallengeAttestationRef.current = handleSubmitChallengeAttestation;
+  }, [handleSubmitChallengeAttestation]);
 
   const handleCompleteRound = useCallback(
     async (submissions: RoundAnswerSubmission[]) => {
@@ -1398,10 +1669,14 @@ export default function App() {
           setLatestResult(verified.result);
           if (verified.attestation?.kind === 'ChallengeScoreAttestation') {
             const challengeAttest = verified.attestation;
-            setPendingOnChainAttestations((prev) => ({
-              ...prev,
-              [completedChallengeId]: challengeAttest,
-            }));
+            setPendingOnChainAttestations((prev) => {
+              const next = {
+                ...prev,
+                [completedChallengeId]: challengeAttest,
+              };
+              persistStoredPendingAttestations(next);
+              return next;
+            });
 
             if (zkProverConfigured) {
               try {
@@ -1708,11 +1983,6 @@ export default function App() {
     );
   }
 
-  const unmigratedForCurrentPlayer = player
-    ? localHistoryRepository.getPendingMigrationRounds(
-        player.discordUserId ?? player.id,
-      )
-    : [];
   const hasAnyRetryPending = Boolean(pendingVerifierRetry || pendingSoloRetry);
 
   return (
@@ -1721,13 +1991,14 @@ export default function App() {
         currentView={view}
         player={player}
         zkLogin={zkLogin}
+        onChainProfile={onChainProfile}
         isConnectingDiscord={isConnectingDiscord}
         isConnectingZkLogin={isConnectingZkLogin}
         onNavigate={handleNavigate}
         onStartGame={() => void startNewRound()}
         onConnectDiscord={handleTriggerConnectDiscord}
         onConnectZkLogin={() => void handleConnectZkLogin()}
-        onLogout={() => void handleLogout()}
+        onLogout={() => void handleDisconnectDiscord()}
         onLogoutZkLogin={() => void handleLogoutZkLogin()}
         isMuted={isMuted}
         onToggleMute={handleToggleMute}
@@ -1762,7 +2033,9 @@ export default function App() {
             resultProvenance={resultProvenance}
             player={player}
             zkLogin={zkLogin}
+            onChainProfile={onChainProfile}
             proverConfigured={zkProverConfigured}
+            gasSponsorshipEnabled={gasSponsorEnabled}
             pendingAttestation={pendingAttestation}
             onChainTxState={onChainTxState}
             inviteUrl={
@@ -1874,13 +2147,13 @@ export default function App() {
           zkLogin={zkLogin}
           onChainProfile={onChainProfile}
           proverConfigured={zkProverConfigured}
+          gasSponsorshipEnabled={gasSponsorEnabled}
           games={persistedGames}
           playerInvite={playerInvite}
           isLoadingHistory={isLoadingHistory}
           isConnectingDiscord={isConnectingDiscord}
           isConnectingZkLogin={isConnectingZkLogin}
           retryingRoundId={retryingRoundId}
-          pendingGuestCount={unmigratedForCurrentPlayer.length}
           onRetryRecordRound={(roundId) =>
             void submitRoundOnChainById(roundId, null, {
               syncResultsBanner: false,
@@ -1892,13 +2165,16 @@ export default function App() {
           onLogoutZkLogin={() => void handleLogoutZkLogin()}
           onRefreshOnChainProfile={() => refreshOnChainProfile()}
           onUpdateProfile={handleUpdateProfile}
-          onPlayerProfileUpdated={(next) => setPlayer(next)}
-          onOpenMigration={() => {
-            setPendingMigrationRounds(unmigratedForCurrentPlayer);
-            setMigrationError(null);
-            setShowMigrationModal(true);
+          onSyncProfileToSui={
+            player
+              ? () => syncPreferencesToSuiChain(player, { createIfMissing: true })
+              : undefined
+          }
+          onPlayerProfileUpdated={(next) => {
+            setPlayer(next);
+            void syncPreferencesToSuiChain(next);
           }}
-          onLogout={handleLogout}
+          onLogout={handleDisconnectDiscord}
           onStartGame={() => void startNewRound()}
           onOpenLeaderboard={() => handleNavigate('LEADERBOARD')}
           onOpenChallenges={handleOpenChallengesHub}
@@ -1931,6 +2207,7 @@ export default function App() {
         <LeaderboardScreen
           player={player}
           zkLogin={zkLogin}
+          onChainProfile={onChainProfile}
           guestStats={guestStats}
           onChainRefreshNonce={onChainRefreshNonce}
           isConnectingDiscord={isConnectingDiscord}
@@ -1952,7 +2229,65 @@ export default function App() {
                 className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200"
               >
                 <span>{challengeActionError}</span>
-                <div className="flex items-center gap-3 shrink-0">
+                <div className="flex flex-wrap items-center gap-3 shrink-0">
+                  {selectedChallengeId &&
+                    pendingOnChainAttestations[selectedChallengeId] && (
+                      <button
+                        type="button"
+                        disabled={isConnectingZkLogin}
+                        onClick={() => {
+                          const pendingAttest =
+                            pendingOnChainAttestations[selectedChallengeId];
+                          if (!pendingAttest) return;
+                          if (
+                            zkLogin.suiAddress &&
+                            hasActiveEphemeralSigningSession(zkLogin.suiAddress)
+                          ) {
+                            setChallengeActionError(null);
+                            void handleSubmitChallengeAttestation(
+                              selectedChallengeId,
+                              pendingAttest,
+                            ).catch((txErr) => {
+                              setChallengeActionError(
+                                txErr instanceof Error
+                                  ? `Score verified (${pendingAttest.payload.score}/1,000), but on-chain submission failed: ${txErr.message}`
+                                  : 'Score verified, but on-chain submission needs retry.',
+                              );
+                            });
+                          } else {
+                            try {
+                              window.sessionStorage.setItem(
+                                PENDING_CHALLENGE_SUBMIT_KEY,
+                                selectedChallengeId,
+                              );
+                              window.localStorage.setItem(
+                                PENDING_CHALLENGE_SUBMIT_KEY,
+                                selectedChallengeId,
+                              );
+                              window.sessionStorage.setItem(
+                                PENDING_CHALLENGE_STORAGE_KEY,
+                                selectedChallengeId,
+                              );
+                              window.localStorage.setItem(
+                                PENDING_CHALLENGE_STORAGE_KEY,
+                                selectedChallengeId,
+                              );
+                            } catch {
+                              // Ignore storage error
+                            }
+                            void handleConnectZkLogin();
+                          }
+                        }}
+                        className="cursor-pointer rounded-lg bg-gradient-to-r from-[#4DA2FF] to-[#38BDF8] px-3 py-1.5 text-xs font-extrabold text-[#030712] hover:brightness-110 disabled:opacity-60"
+                      >
+                        {zkLogin.suiAddress &&
+                        hasActiveEphemeralSigningSession(zkLogin.suiAddress)
+                          ? 'Retry On-Chain Submit'
+                          : isConnectingZkLogin
+                            ? 'Signing in...'
+                            : 'Sign in with zkLogin & Submit'}
+                      </button>
+                    )}
                   {pendingChallengeRetry && (
                     <button
                       type="button"
@@ -2011,17 +2346,6 @@ export default function App() {
           questionBankCount={questionBankCount}
           onStartGame={() => void startNewRound()}
           onGoHowToPlay={() => handleNavigate('HOW_TO_PLAY')}
-        />
-      )}
-
-      {showMigrationModal && player && pendingMigrationRounds.length > 0 && (
-        <GuestMigrationModal
-          pendingRounds={pendingMigrationRounds}
-          discordDisplayName={player.effectiveDisplayName}
-          isMigrating={isMigrating}
-          errorMessage={migrationError}
-          onMigrate={handleMigrateGuestHistory}
-          onSkip={handleSkipMigration}
         />
       )}
     </div>

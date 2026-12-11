@@ -7,8 +7,11 @@ import { createApp } from '../server.ts';
 import {
   createAuthSession,
   getDb,
+  getPlayerProfile,
   getPublicIdentitiesBySuiAddresses,
+  hydratePlayerFromOnChainProfile,
   resetDbForTests,
+  updatePlayerCustomProfile,
   upsertDiscordPlayer,
   upsertZkLoginPlayer,
 } from '../server/db.ts';
@@ -248,6 +251,24 @@ async function main() {
       },
     );
     assert.equal(badPresetRes.status, 400);
+
+    // Reject reserved generic display names on PATCH /api/player/profile -> 400
+    for (const genericName of ['Sui Player', 'Unknown Player', 'Player 1']) {
+      const genericRes = await apiJson<{ error: string }>(
+        baseUrl,
+        '/api/player/profile',
+        {
+          method: 'PATCH',
+          token: zkSession.token,
+          body: { customDisplayName: genericName },
+        },
+      );
+      assert.equal(
+        genericRes.status,
+        400,
+        `Reserved generic name "${genericName}" should be rejected`,
+      );
+    }
 
     // 4. Avatar Upload Validation & Persistence
     // 4a. Unauthenticated upload rejected (401)
@@ -537,6 +558,102 @@ async function main() {
     assert.equal(linkedProfile.id, discordOnly.id);
     assert.equal(linkedProfile.effectiveDisplayName, 'Bob Move');
     assert.equal(linkedProfile.suiAddress, linkAddress);
+
+    // 7b. Merging Discord-customized profile with zkLogin-default row preserves custom name & preset
+    const preMergeZkAddress =
+      '0x1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff';
+    const freshZk = upsertZkLoginPlayer({
+      suiAddress: preMergeZkAddress,
+      subHash: 'subhash_fresh_zk_merge',
+    });
+    // Simulate legacy generic DB row on freshZk to confirm merge ignores generic placeholders
+    getDb()
+      .prepare('UPDATE players SET custom_display_name = ? WHERE id = ?')
+      .run('Sui Player', freshZk.id);
+
+    const mergeDiscord = upsertDiscordPlayer({
+      discordUserId: '777888999000',
+      username: 'carol_sui',
+      globalName: 'Carol Sui',
+      avatarHash: null,
+    });
+    updatePlayerCustomProfile(mergeDiscord.id, {
+      customDisplayName: 'CarolCustom',
+      customAvatarPreset: 'validator_node',
+    });
+
+    const mergedCarol = upsertZkLoginPlayer({
+      suiAddress: preMergeZkAddress,
+      subHash: 'subhash_fresh_zk_merge',
+      currentPlayerId: mergeDiscord.id,
+    });
+    assert.equal(mergedCarol.id, mergeDiscord.id);
+    assert.equal(mergedCarol.effectiveDisplayName, 'CarolCustom');
+    assert.equal(mergedCarol.customAvatarPreset, 'validator_node');
+    assert.equal(mergedCarol.suiAddress, preMergeZkAddress);
+
+    // 7c. Discord Unlink endpoint preserves zkLogin identity & custom profile, rejects Discord-only accounts
+    const pureDiscord = upsertDiscordPlayer({
+      discordUserId: '666555444333',
+      username: 'dave_discord_only',
+      globalName: 'Dave Discord',
+      avatarHash: null,
+    });
+    const pureDiscordSession = createAuthSession(pureDiscord.id);
+    const unlinkDenied = await apiJson<{ error: string }>(
+      baseUrl,
+      '/api/auth/discord/unlink',
+      {
+        method: 'POST',
+        token: pureDiscordSession.token,
+      },
+    );
+    assert.equal(unlinkDenied.status, 400);
+    assert.equal(unlinkDenied.data.error, 'DISCORD_UNLINK_REQUIRES_ZKLOGIN');
+
+    const carolSession = createAuthSession(mergedCarol.id);
+    const unlinkOk = await apiJson<{ player: PlayerProfile }>(
+      baseUrl,
+      '/api/auth/discord/unlink',
+      {
+        method: 'POST',
+        token: carolSession.token,
+      },
+    );
+    assert.equal(unlinkOk.status, 200);
+    assert.equal(unlinkOk.data.player.discordLinked, false);
+    assert.equal(unlinkOk.data.player.discordUsername, null);
+    assert.equal(unlinkOk.data.player.suiAddress, preMergeZkAddress);
+    assert.equal(unlinkOk.data.player.effectiveDisplayName, 'CarolCustom');
+    assert.equal(unlinkOk.data.player.customAvatarPreset, 'validator_node');
+
+    // 7d. On-chain profile hydration fills blank zkLogin defaults without overwriting custom uploaded avatars
+    const blankZkAddr =
+      '0x9999888877776666555544443333222211110000ffffeeeeddddccccbbbbaaaa';
+    const blankZk = upsertZkLoginPlayer({
+      suiAddress: blankZkAddr,
+      subHash: 'subhash_hydrate_test',
+    });
+    const hydrated = hydratePlayerFromOnChainProfile(blankZkAddr, {
+      displayName: 'HydratedAce',
+      avatarPreset: 'deepbook_pulse',
+    });
+    assert.ok(hydrated);
+    assert.equal(hydrated.id, blankZk.id);
+    assert.equal(hydrated.effectiveDisplayName, 'HydratedAce');
+    assert.equal(hydrated.customAvatarPreset, 'deepbook_pulse');
+
+    // Ensure hydration never overwrites an uploaded custom avatar or existing custom name
+    const zkWithCustomPhoto = getPlayerProfile(zkPlayer.id);
+    assert.ok(zkWithCustomPhoto?.avatarUrl);
+    const blockedOverwrite = hydratePlayerFromOnChainProfile(sampleSuiAddress, {
+      displayName: 'OtherName',
+      avatarPreset: 'sui_droplet',
+    });
+    assert.equal(blockedOverwrite, null);
+    const afterBlockedCheck = getPlayerProfile(zkPlayer.id);
+    assert.equal(afterBlockedCheck?.effectiveDisplayName, 'AliceOnSui');
+    assert.equal(afterBlockedCheck?.customAvatarPreset, 'custom');
 
     // 8. Avatar Removal
     const deleteAvatarRes = await apiJson<{ player: PlayerProfile }>(

@@ -357,7 +357,7 @@ export function HistoryScreen({
             </div>
           }
         >
-          Sign in with zkLogin or connect Discord to save progress across devices, join the leaderboard, and migrate existing local rounds.
+          Sign in with zkLogin or connect Discord to save new rounds to your profile and join the leaderboard. Guest rounds stay saved locally as guest results.
         </AlertBanner>
 
         {/* Aggregate Guest Stats */}

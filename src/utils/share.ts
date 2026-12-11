@@ -215,6 +215,151 @@ function drawSuiDropletMark(
   ctx.drawImage(offCanvas, x, y);
 }
 
+function drawSoloCrown(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  bottomY: number,
+  crownWidth: number,
+) {
+  const crownHeight = crownWidth * 0.54;
+  const left = cx - crownWidth / 2;
+  const right = cx + crownWidth / 2;
+  const topY = bottomY - crownHeight;
+
+  ctx.save();
+  const goldGrad = ctx.createLinearGradient(left, topY, right, bottomY);
+  goldGrad.addColorStop(0, '#FEF08A');
+  goldGrad.addColorStop(0.45, '#FBBF24');
+  goldGrad.addColorStop(1, '#D97706');
+
+  ctx.beginPath();
+  ctx.moveTo(left + crownWidth * 0.08, bottomY);
+  ctx.lineTo(left, topY + crownHeight * 0.24);
+  ctx.lineTo(left + crownWidth * 0.28, topY + crownHeight * 0.54);
+  ctx.lineTo(cx, topY);
+  ctx.lineTo(right - crownWidth * 0.28, topY + crownHeight * 0.54);
+  ctx.lineTo(right, topY + crownHeight * 0.24);
+  ctx.lineTo(right - crownWidth * 0.08, bottomY);
+  ctx.closePath();
+  ctx.fillStyle = goldGrad;
+  ctx.fill();
+  ctx.strokeStyle = '#FEF9C3';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  const jY = bottomY - crownHeight * 0.4;
+  const jR = Math.max(4, crownWidth * 0.08);
+  ctx.beginPath();
+  ctx.moveTo(cx, jY - jR);
+  ctx.lineTo(cx + jR * 0.78, jY);
+  ctx.lineTo(cx, jY + jR);
+  ctx.lineTo(cx - jR * 0.78, jY);
+  ctx.closePath();
+  ctx.fillStyle = '#38BDF8';
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawSoloLaurelArcs(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+) {
+  ctx.save();
+  const wreathR = radius + 24;
+  const leafCount = 10;
+  for (const side of [-1, 1] as const) {
+    for (let i = 0; i < leafCount; i += 1) {
+      const t = i / (leafCount - 1);
+      const angle =
+        side === 1
+          ? Math.PI * 0.42 - t * Math.PI * 0.62
+          : Math.PI * 0.58 + t * Math.PI * 0.62;
+      const lx = cx + Math.cos(angle) * wreathR;
+      const ly = cy + Math.sin(angle) * wreathR;
+      const leafLen = 20 - Math.abs(t - 0.5) * 6;
+      const leafW = 8;
+
+      ctx.save();
+      ctx.translate(lx, ly);
+      ctx.rotate(angle + (side === 1 ? -0.45 : Math.PI + 0.45));
+      const leafGrad = ctx.createLinearGradient(-leafLen, 0, leafLen, 0);
+      leafGrad.addColorStop(0, '#F59E0B');
+      leafGrad.addColorStop(0.5, '#FDE68A');
+      leafGrad.addColorStop(1, '#D97706');
+      ctx.beginPath();
+      ctx.ellipse(0, 0, leafLen / 2, leafW / 2, 0, 0, Math.PI * 2);
+      ctx.fillStyle = leafGrad;
+      ctx.globalAlpha = 0.86;
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
+function drawSoloVictoryEffects(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  cx: number,
+  cy: number,
+  isPerfect: boolean,
+) {
+  ctx.save();
+  drawRoundedRect(ctx, 44, 44, width - 88, height - 88, 36);
+  ctx.clip();
+
+  const rays = 14;
+  for (let i = 0; i < rays; i += 1) {
+    const startAngle = (i / rays) * Math.PI * 2;
+    const sweep = (Math.PI * 2) / (rays * 2.8);
+    const rayGrad = ctx.createRadialGradient(cx, cy, 40, cx, cy, 520);
+    rayGrad.addColorStop(
+      0,
+      i % 2 === 0
+        ? isPerfect
+          ? 'rgba(251, 191, 36, 0.22)'
+          : 'rgba(251, 191, 36, 0.14)'
+        : 'rgba(56, 189, 248, 0.12)',
+    );
+    rayGrad.addColorStop(1, 'rgba(4, 8, 18, 0)');
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, 520, startAngle, startAngle + sweep);
+    ctx.closePath();
+    ctx.fillStyle = rayGrad;
+    ctx.fill();
+  }
+
+  const palette = ['#FBBF24', '#FEF08A', '#38BDF8', '#34D399'];
+  const shards: Array<[number, number, number, number, number, number]> = [
+    [190, 385, 18, 7, 0.45, 0],
+    [255, 455, 11, 11, 0.78, 1],
+    [160, 560, 15, 6, -0.5, 2],
+    [890, 385, 18, 7, -0.45, 0],
+    [825, 455, 11, 11, 0.4, 1],
+    [920, 560, 15, 6, 0.52, 3],
+    [240, 725, 16, 6, 0.32, 0],
+    [840, 725, 16, 6, -0.32, 3],
+    [320, 345, 10, 10, 0.78, 1],
+    [760, 345, 10, 10, 0.78, 0],
+  ];
+  shards.forEach(([sx, sy, sw, sh, rot, cIdx]) => {
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(rot);
+    ctx.globalAlpha = isPerfect ? 0.9 : 0.65;
+    ctx.fillStyle = palette[cIdx];
+    drawRoundedRect(ctx, -sw / 2, -sh / 2, sw, sh, 2);
+    ctx.fill();
+    ctx.restore();
+  });
+
+  ctx.restore();
+}
+
 const GAME_LOGO_URL = '/assets/aistudio/1795893710474_978a03df.jpg';
 
 function loadImageSafe(src: string | null): Promise<HTMLImageElement | null> {
@@ -337,30 +482,51 @@ export async function renderResultCardPng(
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // 2. Subtle Sui Blue Ambient Radial Lighting
-  const topGlow = ctx.createRadialGradient(540, 340, 40, 540, 340, 620);
-  topGlow.addColorStop(0, 'rgba(77, 162, 255, 0.24)');
+  const isPerfectWin = result.score === 1000;
+  const isVictoryTier = result.score >= 800;
+
+  // 2. Ambient Radial Lighting (warm championship gold spotlight for high scores)
+  const topGlow = ctx.createRadialGradient(540, 520, 40, 540, 520, 620);
+  topGlow.addColorStop(
+    0,
+    isPerfectWin
+      ? 'rgba(251, 191, 36, 0.30)'
+      : isVictoryTier
+        ? 'rgba(245, 158, 11, 0.22)'
+        : 'rgba(77, 162, 255, 0.24)',
+  );
   topGlow.addColorStop(0.5, 'rgba(56, 189, 248, 0.08)');
   topGlow.addColorStop(1, 'rgba(4, 8, 18, 0)');
   ctx.fillStyle = topGlow;
   ctx.fillRect(0, 0, width, height);
 
   const bottomGlow = ctx.createRadialGradient(540, 1140, 20, 540, 1140, 460);
-  bottomGlow.addColorStop(0, 'rgba(56, 189, 248, 0.14)');
+  bottomGlow.addColorStop(
+    0,
+    isVictoryTier ? 'rgba(251, 191, 36, 0.14)' : 'rgba(56, 189, 248, 0.14)',
+  );
   bottomGlow.addColorStop(1, 'rgba(4, 8, 18, 0)');
   ctx.fillStyle = bottomGlow;
   ctx.fillRect(0, 0, width, height);
 
+  if (isVictoryTier) {
+    drawSoloVictoryEffects(ctx, width, height, 540, 560, isPerfectWin);
+  }
+
   // 3. Abstract Connected-Object Orbit Graphics
   ctx.save();
-  ctx.strokeStyle = 'rgba(77, 162, 255, 0.12)';
+  ctx.strokeStyle = isVictoryTier
+    ? 'rgba(251, 191, 36, 0.18)'
+    : 'rgba(77, 162, 255, 0.12)';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.arc(540, 560, 332, 0, Math.PI * 2);
   ctx.stroke();
 
   ctx.setLineDash([8, 14]);
-  ctx.strokeStyle = 'rgba(56, 189, 248, 0.16)';
+  ctx.strokeStyle = isVictoryTier
+    ? 'rgba(254, 240, 138, 0.2)'
+    : 'rgba(56, 189, 248, 0.16)';
   ctx.beginPath();
   ctx.arc(540, 560, 250, 0, Math.PI * 2);
   ctx.stroke();
@@ -375,15 +541,24 @@ export async function renderResultCardPng(
   for (const [nx, ny] of nodes) {
     ctx.beginPath();
     ctx.arc(nx, ny, 5, 0, Math.PI * 2);
-    ctx.fillStyle = '#4DA2FF';
+    ctx.fillStyle = isVictoryTier ? '#FBBF24' : '#4DA2FF';
     ctx.fill();
   }
   ctx.restore();
 
   // 4. Outer Card Frame
   drawRoundedRect(ctx, 44, 44, width - 88, height - 88, 36);
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
-  ctx.lineWidth = 2;
+  if (isVictoryTier) {
+    const borderGrad = ctx.createLinearGradient(0, 0, width, height);
+    borderGrad.addColorStop(0, isPerfectWin ? 'rgba(254, 240, 138, 0.75)' : 'rgba(251, 191, 36, 0.5)');
+    borderGrad.addColorStop(0.55, 'rgba(77, 162, 255, 0.45)');
+    borderGrad.addColorStop(1, 'rgba(52, 211, 153, 0.55)');
+    ctx.strokeStyle = borderGrad;
+    ctx.lineWidth = isPerfectWin ? 3 : 2.5;
+  } else {
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+    ctx.lineWidth = 2;
+  }
   ctx.stroke();
 
   // 5. Header Row: Official SUI QUICKFIRE Logo + Wordmark + Date
@@ -547,6 +722,18 @@ export async function renderResultCardPng(
   const gaugeRadius = 198;
   const scoreRatio = Math.max(0, Math.min(1, result.score / result.maxScore));
 
+  if (result.score >= 900) {
+    drawSoloLaurelArcs(ctx, centerX, centerY, gaugeRadius);
+  }
+  if (isVictoryTier) {
+    drawSoloCrown(
+      ctx,
+      centerX,
+      centerY - gaugeRadius - 12,
+      isPerfectWin ? 88 : 72,
+    );
+  }
+
   ctx.beginPath();
   ctx.arc(centerX, centerY, gaugeRadius, 0, Math.PI * 2);
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
@@ -562,9 +749,13 @@ export async function renderResultCardPng(
       centerX + gaugeRadius,
       centerY + gaugeRadius,
     );
-    if (result.score === 1000) {
-      arcGrad.addColorStop(0, '#38BDF8');
-      arcGrad.addColorStop(0.5, '#4DA2FF');
+    if (isPerfectWin) {
+      arcGrad.addColorStop(0, '#FEF08A');
+      arcGrad.addColorStop(0.5, '#FBBF24');
+      arcGrad.addColorStop(1, '#34D399');
+    } else if (isVictoryTier) {
+      arcGrad.addColorStop(0, '#FBBF24');
+      arcGrad.addColorStop(0.55, '#38BDF8');
       arcGrad.addColorStop(1, '#34D399');
     } else {
       arcGrad.addColorStop(0, '#4DA2FF');
@@ -584,15 +775,19 @@ export async function renderResultCardPng(
   ctx.fill();
 
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#F8FAFC';
+  ctx.fillStyle = isPerfectWin ? '#FEF9C3' : '#F8FAFC';
   ctx.font = '800 114px "JetBrains Mono", monospace';
   ctx.fillText(`${result.score}`, centerX, centerY + 22);
 
-  ctx.fillStyle = '#64748B';
+  ctx.fillStyle = isVictoryTier ? '#FDE68A' : '#64748B';
   ctx.font = '600 32px "JetBrains Mono", monospace';
   ctx.fillText('/ 1,000', centerX, centerY + 72);
 
-  ctx.fillStyle = result.score === 1000 ? '#34D399' : '#4DA2FF';
+  ctx.fillStyle = isPerfectWin
+    ? '#FBBF24'
+    : isVictoryTier
+      ? '#34D399'
+      : '#4DA2FF';
   ctx.font = '700 24px Outfit, system-ui, sans-serif';
   ctx.fillText(result.performance.label.toUpperCase(), centerX, centerY - 96);
 

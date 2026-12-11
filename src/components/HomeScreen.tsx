@@ -117,8 +117,8 @@ export function HomeScreen({
 
   return (
     <main className="relative flex-1 flex flex-col justify-between overflow-x-hidden">
-      {/* Subtle Orbit Vector Accent */}
-      <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
+      {/* Subtle Orbit Vector Accent (desktop only to keep mobile GPU rasterization crisp) */}
+      <div className="pointer-events-none hidden md:block absolute inset-0 z-0 overflow-hidden">
         <svg
           className="absolute right-[-180px] top-[-120px] w-[760px] h-[760px] opacity-25"
           viewBox="0 0 760 760"
@@ -358,22 +358,26 @@ export function HomeScreen({
               {zkLogin.authenticated && zkLogin.suiAddress ? (
                 <div className="flex items-center justify-between gap-3 border-t border-white/[0.08] pt-3.5 text-xs">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    {player ? (
-                      <PlayerAvatar
-                        displayName={player.effectiveDisplayName}
-                        discordAvatarUrl={player.discordAvatarUrl}
-                        avatarUrl={player.avatarUrl}
-                        preset={player.customAvatarPreset}
-                        size="sm"
-                      />
-                    ) : (
-                      <ShieldCheck className="h-4 w-4 text-[#4DA2FF] shrink-0" />
-                    )}
+                    <PlayerAvatar
+                      displayName={
+                        player?.effectiveDisplayName ??
+                        onChainProfile?.displayName ??
+                        `Sui ${shortenSuiAddress(zkLogin.suiAddress, 4, 8)}`
+                      }
+                      discordAvatarUrl={player?.discordAvatarUrl ?? null}
+                      avatarUrl={player?.avatarUrl ?? null}
+                      preset={
+                        player?.customAvatarPreset ??
+                        onChainProfile?.avatarPreset ??
+                        'sui_droplet'
+                      }
+                      size="sm"
+                    />
                     <div className="min-w-0">
                       <div className="font-semibold text-slate-100 truncate">
-                        {player
-                          ? player.effectiveDisplayName
-                          : shortenSuiAddress(zkLogin.suiAddress, 4, 8)}
+                        {player?.effectiveDisplayName ??
+                          onChainProfile?.displayName ??
+                          `Sui ${shortenSuiAddress(zkLogin.suiAddress, 4, 8)}`}
                       </div>
                       <div className="text-slate-400 font-mono tabular-nums truncate">
                         Best {activeBest}/1,000 · {activeGamesCount} saved

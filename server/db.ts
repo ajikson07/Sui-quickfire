@@ -625,6 +625,18 @@ export function buildCustomAvatarUrl(
   return `/api/avatars/custom/${encodeURIComponent(avatarImageId)}`;
 }
 
+export function isReservedGenericDisplayName(
+  name: string | null | undefined,
+): boolean {
+  const lower = (name ?? '').trim().toLowerCase();
+  return (
+    !lower ||
+    lower === 'sui player' ||
+    lower === 'unknown player' ||
+    lower === 'player 1'
+  );
+}
+
 function toPublicPlayerIdentity(row: {
   id: string;
   discord_username: string | null;
@@ -641,8 +653,13 @@ function toPublicPlayerIdentity(row: {
   const suiFallbackName = row.sui_address
     ? `Sui ${formatShortSuiAddress(row.sui_address)}`
     : `Quickfire ${row.id.slice(-6)}`;
+  const customName =
+    row.custom_display_name &&
+    !isReservedGenericDisplayName(row.custom_display_name)
+      ? row.custom_display_name.trim()
+      : null;
   const effectiveDisplayName =
-    row.custom_display_name?.trim() || discordDisplayName || suiFallbackName;
+    customName || discordDisplayName || suiFallbackName;
 
   const customAvatarUrl = buildCustomAvatarUrl(row.avatar_image_id);
   let preset: AvatarPresetId = ALLOWED_AVATAR_PRESETS.includes(
@@ -965,22 +982,44 @@ function mergePlayerInto(
     Date.parse(source.created_at) < Date.parse(target.created_at)
       ? source.created_at
       : target.created_at;
-  const mergedCustomName =
-    target.custom_display_name ?? source.custom_display_name ?? null;
+  const targetCustomName =
+    target.custom_display_name &&
+    !isReservedGenericDisplayName(target.custom_display_name)
+      ? target.custom_display_name.trim()
+      : null;
+  const sourceCustomName =
+    source.custom_display_name &&
+    !isReservedGenericDisplayName(source.custom_display_name)
+      ? source.custom_display_name.trim()
+      : null;
+  const mergedCustomName = targetCustomName ?? sourceCustomName ?? null;
+
+  const hasMergedDiscord = Boolean(
+    target.discord_user_id || source.discord_user_id,
+  );
+  const customEmblemPresets = new Set([
+    'mysticeti_wave',
+    'move_spark',
+    'validator_node',
+    'deepbook_pulse',
+  ]);
+  const targetPreset = target.custom_avatar_preset;
+  const sourcePreset = source.custom_avatar_preset;
   const mergedPreset =
-    target.custom_avatar_preset === 'custom' && target.avatar_image_id
+    targetPreset === 'custom' && target.avatar_image_id
       ? 'custom'
-      : source.custom_avatar_preset === 'custom' &&
+      : sourcePreset === 'custom' &&
           !target.avatar_image_id &&
           source.avatar_image_id
         ? 'custom'
-        : target.custom_avatar_preset !== 'sui_droplet' &&
-            target.custom_avatar_preset !== 'discord' &&
-            target.custom_avatar_preset !== 'custom'
-          ? target.custom_avatar_preset
-          : source.custom_avatar_preset === 'custom' && !mergedAvatarImageId
-            ? target.custom_avatar_preset
-            : source.custom_avatar_preset;
+        : customEmblemPresets.has(targetPreset)
+          ? targetPreset
+          : customEmblemPresets.has(sourcePreset)
+            ? sourcePreset
+            : hasMergedDiscord &&
+                (targetPreset === 'discord' || sourcePreset === 'discord')
+              ? 'discord'
+              : 'sui_droplet';
 
   // Delete source row first so unique indexes (discord_user_id, sui_address, zklogin_sub_hash) are freed
   db.prepare('DELETE FROM players WHERE id = ?').run(sourcePlayerId);
@@ -1472,6 +1511,138 @@ export function updatePlayerCustomProfile(
   );
 
   return getPlayerProfile(playerId);
+}
+
+export function hydratePlayerFromOnChainProfile(
+  suiAddress: string,
+  onChain: {
+    displayName?: string | null;
+    avatarPreset?: AvatarPresetId | null;
+  },
+): PlayerProfile | null {
+  const normalizedAddr = suiAddress.trim().toLowerCase();
+  if (!normalizedAddr) return null;
+
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT id, discord_user_id, custom_display_name, custom_avatar_preset, avatar_image_id
+       FROM players
+       WHERE sui_address = ?`,
+    )
+    .get(normalizedAddr) as
+    | {
+        id: string;
+        discord_user_id: string | null;
+        custom_display_name: string | null;
+        custom_avatar_preset: string;
+        avatar_image_id: string | null;
+      }
+    | undefined;
+
+  if (!row) return null;
+
+  const rawOnChainName = (onChain.displayName ?? '').trim();
+  const isGenericOnChainName =
+    isReservedGenericDisplayName(rawOnChainName) ||
+    rawOnChainName === 'Quickfire Player' ||
+    /^sui 0x[a-f0-9]+/i.test(rawOnChainName) ||
+    rawOnChainName.length < 2 ||
+    rawOnChainName.length > 32;
+
+  const existingCustomName =
+    row.custom_display_name &&
+    !isReservedGenericDisplayName(row.custom_display_name)
+      ? row.custom_display_name.trim()
+      : null;
+
+  const nextCustomName =
+    !existingCustomName && !isGenericOnChainName ? rawOnChainName : existingCustomName;
+
+  const onChainPreset = onChain.avatarPreset ?? 'sui_droplet';
+  const canHydratePreset =
+    !row.avatar_image_id &&
+    (row.custom_avatar_preset === 'sui_droplet' ||
+      (row.custom_avatar_preset === 'discord' && !row.discord_user_id)) &&
+    ALLOWED_AVATAR_PRESETS.includes(onChainPreset) &&
+    onChainPreset !== 'sui_droplet' &&
+    onChainPreset !== 'custom' &&
+    (onChainPreset !== 'discord' || Boolean(row.discord_user_id));
+
+  const nextPreset = canHydratePreset ? onChainPreset : row.custom_avatar_preset;
+
+  if (
+    nextCustomName === row.custom_display_name &&
+    nextPreset === row.custom_avatar_preset
+  ) {
+    return null;
+  }
+
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `UPDATE players
+     SET custom_display_name = ?,
+         custom_avatar_preset = ?,
+         updated_at = ?
+     WHERE id = ?`,
+  ).run(nextCustomName, nextPreset, nowIso, row.id);
+
+  return getPlayerProfile(row.id);
+}
+
+export function unlinkDiscordFromPlayer(playerId: string): PlayerProfile {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT id, sui_address, custom_avatar_preset, avatar_image_id
+       FROM players
+       WHERE id = ?`,
+    )
+    .get(playerId) as
+    | {
+        id: string;
+        sui_address: string | null;
+        custom_avatar_preset: string;
+        avatar_image_id: string | null;
+      }
+    | undefined;
+
+  if (!row) {
+    throw new Error('Player account not found.');
+  }
+  if (!row.sui_address) {
+    throw new AccountLinkConflictError(
+      'Link zkLogin first before disconnecting Discord, or sign out instead.',
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextPreset =
+    row.custom_avatar_preset === 'discord'
+      ? row.avatar_image_id
+        ? 'custom'
+        : 'sui_droplet'
+      : row.custom_avatar_preset;
+
+  db.prepare(
+    `UPDATE players
+     SET discord_user_id = NULL,
+         discord_username = NULL,
+         discord_global_name = NULL,
+         discord_avatar_hash = NULL,
+         discord_avatar_url = NULL,
+         discord_server_verified = 0,
+         primary_auth_method = 'zklogin',
+         custom_avatar_preset = ?,
+         updated_at = ?
+     WHERE id = ?`,
+  ).run(nextPreset, nowIso, playerId);
+
+  const updated = getPlayerProfile(playerId);
+  if (!updated) {
+    throw new Error('Failed to reload player profile after disconnecting Discord.');
+  }
+  return updated;
 }
 
 export function upsertPlayerAvatar(params: {

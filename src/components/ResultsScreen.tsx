@@ -18,6 +18,7 @@ import {
 import { getSuiTestnetTxUrl, shortenSuiAddress } from '../sui/constants';
 import type {
   AnyRoundAttestation,
+  OnChainPlayerProfile,
   PlayerProfile,
   RoundResult,
   ZkLoginSessionState,
@@ -29,6 +30,7 @@ import {
   renderResultCardPng,
 } from '../utils/share';
 import { DiscordMark } from './DiscordMark';
+import { PlayerAvatar } from './PlayerAvatar';
 import { ShareResultModal } from './ShareResultModal';
 import { SuiLogo } from './SuiLogo';
 import { AlertBanner, StatBar, SurfacePanel } from './ui/QuickfireUI';
@@ -57,7 +59,9 @@ interface ResultsScreenProps {
   resultProvenance: ResultProvenance;
   player: PlayerProfile | null;
   zkLogin: ZkLoginSessionState;
+  onChainProfile?: OnChainPlayerProfile | null;
   proverConfigured: boolean;
+  gasSponsorshipEnabled?: boolean;
   pendingAttestation: AnyRoundAttestation | null;
   onChainTxState: OnChainTxState;
   inviteUrl?: string | null;
@@ -86,7 +90,9 @@ export function ResultsScreen({
   resultProvenance,
   player,
   zkLogin,
+  onChainProfile = null,
   proverConfigured,
+  gasSponsorshipEnabled = false,
   pendingAttestation,
   onChainTxState,
   inviteUrl = null,
@@ -113,6 +119,18 @@ export function ResultsScreen({
 
   const shareUrl = inviteUrl?.trim() || getShareAppUrl();
 
+  const onChainCustomName =
+    onChainProfile?.displayName?.trim() &&
+    onChainProfile.displayName.trim().toLowerCase() !== 'sui player'
+      ? onChainProfile.displayName.trim()
+      : '';
+  const resolvedPlayerName =
+    player?.effectiveDisplayName ??
+    (onChainCustomName ||
+      (zkLogin.suiAddress
+        ? `Sui ${shortenSuiAddress(zkLogin.suiAddress, 4, 8)}`
+        : ''));
+
   // Pre-render 1080x1350 PNG File on mount so Share modal & Web Share API have it immediately
   useEffect(() => {
     if (!result) {
@@ -120,7 +138,13 @@ export function ResultsScreen({
       return;
     }
     let active = true;
-    const options = cardOptionsFromPlayer(player, { shareUrl });
+    const options = cardOptionsFromPlayer(player, {
+      playerName: resolvedPlayerName || undefined,
+      suiAddress: player?.suiAddress ?? zkLogin.suiAddress ?? null,
+      customAvatarPreset:
+        player?.customAvatarPreset ?? onChainProfile?.avatarPreset,
+      shareUrl,
+    });
     renderResultCardPng(result, options)
       .then((card) => {
         if (active) setPreRenderedCard(card);
@@ -130,7 +154,14 @@ export function ResultsScreen({
     return () => {
       active = false;
     };
-  }, [player, result, shareUrl]);
+  }, [
+    onChainProfile?.avatarPreset,
+    player,
+    resolvedPlayerName,
+    result,
+    shareUrl,
+    zkLogin.suiAddress,
+  ]);
 
   if (!result) {
     return (
@@ -378,18 +409,33 @@ export function ResultsScreen({
           {resultProvenance === 'sui_ranked_verifier' && (
             <div className="space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-sky-200">
-                    <ShieldCheck className="h-4 w-4 text-[#4DA2FF] shrink-0" />
-                    <span className="truncate">
-                      Verified Ranked Round ·{' '}
+                <div className="flex items-center gap-3 min-w-0">
+                  <PlayerAvatar
+                    displayName={resolvedPlayerName || 'Sui Quickfire'}
+                    discordAvatarUrl={player?.discordAvatarUrl ?? null}
+                    avatarUrl={player?.avatarUrl ?? null}
+                    preset={
+                      player?.customAvatarPreset ??
+                      onChainProfile?.avatarPreset ??
+                      'sui_droplet'
+                    }
+                    size="sm"
+                  />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-sky-200">
+                      <ShieldCheck className="h-4 w-4 text-[#4DA2FF] shrink-0" />
+                      <span className="truncate">
+                        {resolvedPlayerName
+                          ? `${resolvedPlayerName} · Verified Ranked Round`
+                          : 'Verified Ranked Round'}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-xs text-slate-400 font-mono truncate">
                       {zkLogin.suiAddress
-                        ? shortenSuiAddress(zkLogin.suiAddress, 4, 8)
+                        ? `${shortenSuiAddress(zkLogin.suiAddress, 4, 8)} · `
                         : ''}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 text-xs text-slate-400 font-mono truncate">
-                    Round {result.id}
+                      Round {result.id}
+                    </div>
                   </div>
                 </div>
 
@@ -472,7 +518,9 @@ export function ResultsScreen({
                   {onChainTxState.error ||
                     (!proverConfigured
                       ? 'Your score is saved to your profile. On-chain recording is currently unavailable.'
-                      : 'Your score is saved to your profile. Complete sign-in or fund SUI gas to finish recording on-chain.')}
+                      : gasSponsorshipEnabled
+                        ? 'Your score is saved to your profile. Complete sign-in or retry to finish recording on-chain.'
+                        : 'Your score is saved to your profile. Complete sign-in or fund SUI gas to finish recording on-chain.')}
                 </AlertBanner>
               )}
 
@@ -773,6 +821,8 @@ export function ResultsScreen({
         <ShareResultModal
           result={result}
           player={player}
+          zkLogin={zkLogin}
+          onChainProfile={onChainProfile}
           inviteUrl={inviteUrl}
           initialCard={preRenderedCard}
           onClose={() => setShowShareModal(false)}

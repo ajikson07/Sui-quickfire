@@ -512,6 +512,11 @@ export interface SuiNetworkStatus {
     proverConfigured: boolean;
     hasPersistentSaltSecret: boolean;
   };
+  gasSponsorship?: {
+    enabled: boolean;
+    mode: 'wallet' | 'enoki' | 'none';
+    sponsorAddress: string | null;
+  };
 }
 
 export interface OnChainPlayerProfile {

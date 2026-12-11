@@ -20,6 +20,7 @@ import type {
   LocalGameStats,
   OnChainLeaderboardEntry,
   OnChainLeaderboardResponse,
+  OnChainPlayerProfile,
   PlayerProfile,
   ZkLoginSessionState,
 } from '../types/game';
@@ -41,6 +42,7 @@ type LeaderboardTab = 'all_time' | 'weekly' | 'my_position';
 interface LeaderboardScreenProps {
   player: PlayerProfile | null;
   zkLogin: ZkLoginSessionState;
+  onChainProfile?: OnChainPlayerProfile | null;
   guestStats: LocalGameStats;
   onChainRefreshNonce?: number;
   isConnectingDiscord: boolean;
@@ -52,30 +54,10 @@ interface LeaderboardScreenProps {
   onOpenProfile: () => void;
 }
 
-const PODIUM_CARD_STYLES: Record<
-  number,
-  { border: string; rankColor: string; label: string }
-> = {
-  1: {
-    border: 'border-amber-400/45 bg-gradient-to-b from-amber-500/12 to-[#040915]/95',
-    rankColor: 'text-amber-300',
-    label: '#1 Leader',
-  },
-  2: {
-    border: 'border-slate-300/30 bg-gradient-to-b from-slate-400/10 to-[#040915]/95',
-    rankColor: 'text-slate-200',
-    label: '#2 Runner-Up',
-  },
-  3: {
-    border: 'border-amber-700/40 bg-gradient-to-b from-amber-700/12 to-[#040915]/95',
-    rankColor: 'text-amber-500',
-    label: '#3 Podium',
-  },
-};
-
 export function LeaderboardScreen({
   player,
   zkLogin,
+  onChainProfile = null,
   guestStats,
   onChainRefreshNonce = 0,
   isConnectingDiscord,
@@ -180,176 +162,58 @@ export function LeaderboardScreen({
   const renderRankBadge = (rank: number) => {
     if (rank === 1) {
       return (
-        <span className="inline-flex items-center gap-1 font-mono text-base font-extrabold text-amber-300 tabular-nums">
-          <Crown className="h-3.5 w-3.5" />
-          <span>#1</span>
+        <span className="inline-flex items-center gap-1 font-mono text-sm font-extrabold text-amber-300 tabular-nums">
+          <Crown className="h-3.5 w-3.5 shrink-0" />
+          <span>1</span>
         </span>
       );
     }
     if (rank === 2) {
       return (
-        <span className="font-mono text-base font-extrabold text-slate-200 tabular-nums">
+        <span className="font-mono text-sm font-extrabold text-slate-200 tabular-nums">
           #2
         </span>
       );
     }
     if (rank === 3) {
       return (
-        <span className="font-mono text-base font-extrabold text-amber-500 tabular-nums">
+        <span className="font-mono text-sm font-extrabold text-amber-500 tabular-nums">
           #3
         </span>
       );
     }
     return (
-      <span className="font-mono text-sm font-bold text-slate-400 tabular-nums">
+      <span className="font-mono text-xs font-semibold text-slate-400 tabular-nums">
         #{rank}
       </span>
     );
   };
 
-  const renderOnChainPodium = (entries: OnChainLeaderboardEntry[]) => {
-    if (entries.length < 2) return null;
-    const topThree = entries.slice(0, 3);
-    return (
-      <div className="mt-6 grid grid-cols-1 md:grid-cols-3 gap-3.5">
-        {topThree.map((entry) => {
-          const style = PODIUM_CARD_STYLES[entry.rank] ?? PODIUM_CARD_STYLES[3];
-          return (
-            <div
-              key={`podium-${entry.player}`}
-              className={`rounded-2xl border p-4 sm:p-5 flex flex-col justify-between gap-4 ${style.border}`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <PlayerAvatar
-                    displayName={entry.displayName}
-                    avatarUrl={entry.avatarUrl}
-                    discordAvatarUrl={entry.discordAvatarUrl ?? null}
-                    preset={entry.avatarPreset}
-                    size="md"
-                  />
-                  <div className="min-w-0">
-                    <div
-                      className={`inline-flex items-center gap-1 text-xs font-bold ${style.rankColor}`}
-                    >
-                      {entry.rank === 1 && <Crown className="h-3.5 w-3.5" />}
-                      <span>{style.label}</span>
-                      {entry.isCurrentPlayer && (
-                        <span className="text-[#4DA2FF]">· You</span>
-                      )}
-                    </div>
-                    <div className="mt-0.5 text-sm font-bold text-slate-50 truncate">
-                      {entry.displayName}
-                    </div>
-                    <div className="font-mono text-xs text-slate-400 truncate">
-                      {shortenSuiAddress(entry.player, 4, 8)}
-                    </div>
-                  </div>
-                </div>
-                <div className="text-right shrink-0">
-                  <div className="font-mono text-2xl font-extrabold text-[#60B4FF] tabular-nums leading-none">
-                    {entry.totalPoints.toLocaleString()}
-                  </div>
-                  <div className="mt-1 text-[11px] text-slate-400">pts</div>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 border-t border-white/[0.08] pt-3 text-xs font-mono tabular-nums text-slate-300">
-                <span>{entry.gamesPlayed} games</span>
-                <span>{entry.averageScore.toLocaleString()} avg</span>
-                <span className="text-emerald-300 font-semibold">
-                  {entry.bestScore.toLocaleString()} best
-                </span>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    );
-  };
-
-  const renderOffChainPodium = (entries: LeaderboardEntry[]) => {
-    if (entries.length < 2) return null;
-    const topThree = entries.slice(0, 3);
-    return (
-      <div className="mt-6 grid grid-cols-1 md:grid-cols-3 gap-3.5">
-        {topThree.map((entry) => {
-          const style = PODIUM_CARD_STYLES[entry.rank] ?? PODIUM_CARD_STYLES[3];
-          return (
-            <div
-              key={`podium-${entry.playerId}`}
-              className={`rounded-2xl border p-4 sm:p-5 flex flex-col justify-between gap-4 ${style.border}`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <PlayerAvatar
-                    displayName={entry.effectiveDisplayName}
-                    avatarUrl={entry.avatarUrl}
-                    discordAvatarUrl={entry.discordAvatarUrl}
-                    preset={entry.customAvatarPreset}
-                    size="md"
-                  />
-                  <div className="min-w-0">
-                    <div
-                      className={`inline-flex items-center gap-1 text-xs font-bold ${style.rankColor}`}
-                    >
-                      {entry.rank === 1 && <Crown className="h-3.5 w-3.5" />}
-                      <span>{style.label}</span>
-                      {entry.isCurrentPlayer && (
-                        <span className="text-[#4DA2FF]">· You</span>
-                      )}
-                    </div>
-                    <div className="mt-0.5 text-sm font-bold text-slate-50 truncate">
-                      {entry.effectiveDisplayName}
-                    </div>
-                    <div className="text-xs text-slate-400 truncate">
-                      {entry.discordUsername
-                        ? `@${entry.discordUsername}`
-                        : entry.suiAddress
-                          ? shortenSuiAddress(entry.suiAddress, 4, 8)
-                          : 'Unified Player'}
-                    </div>
-                  </div>
-                </div>
-                <div className="text-right shrink-0">
-                  <div className="font-mono text-2xl font-extrabold text-[#60B4FF] tabular-nums leading-none">
-                    {entry.totalPoints.toLocaleString()}
-                  </div>
-                  <div className="mt-1 text-[11px] text-slate-400">pts</div>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 border-t border-white/[0.08] pt-3 text-xs font-mono tabular-nums text-slate-300">
-                <span>{entry.completedGames} games</span>
-                <span>{entry.averageScore.toLocaleString()} avg</span>
-                <span className="text-emerald-300 font-semibold">
-                  {entry.bestScore.toLocaleString()} best
-                </span>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    );
-  };
-
   const renderOnChainRows = (entries: OnChainLeaderboardEntry[]) => (
-    <>
-      {renderOnChainPodium(entries)}
-
-      <div className="mt-6 space-y-2.5 md:hidden">
-        {entries.map((entry) => (
-          <div
-            key={entry.player}
-            className={`rounded-2xl border p-3.5 ${
-              entry.isCurrentPlayer
-                ? 'border-[#4DA2FF]/50 bg-[#4DA2FF]/12'
-                : 'border-white/[0.08] bg-[#040915]/85'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-10 shrink-0">{renderRankBadge(entry.rank)}</div>
+    <div className="mt-4 overflow-hidden rounded-2xl border border-white/[0.08] bg-[#040915]/90">
+      {/* Compact mobile list */}
+      <div className="md:hidden">
+        <div className="flex items-center justify-between border-b border-white/[0.08] px-3 py-2 text-[11px] font-semibold text-slate-400">
+          <div className="flex items-center gap-2.5">
+            <span className="w-8">Rank</span>
+            <span>Player</span>
+          </div>
+          <span>Points</span>
+        </div>
+        <ul className="divide-y divide-white/[0.06]">
+          {entries.map((entry) => (
+            <li
+              key={entry.player}
+              className={`flex items-center justify-between gap-2.5 px-3 py-2 ${
+                entry.isCurrentPlayer
+                  ? 'bg-[#4DA2FF]/12'
+                  : entry.rank === 1
+                    ? 'bg-amber-500/[0.04]'
+                    : ''
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <div className="w-8 shrink-0">{renderRankBadge(entry.rank)}</div>
                 <PlayerAvatar
                   displayName={entry.displayName}
                   avatarUrl={entry.avatarUrl}
@@ -357,50 +221,54 @@ export function LeaderboardScreen({
                   preset={entry.avatarPreset}
                   size="sm"
                 />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-100 truncate">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1 text-[13px] font-semibold leading-tight text-slate-100">
                     <span className="truncate">{entry.displayName}</span>
                     {entry.isCurrentPlayer && (
-                      <span className="text-[11px] font-bold text-[#4DA2FF]">
-                        You
+                      <span className="shrink-0 text-[11px] font-bold text-[#4DA2FF]">
+                        · You
                       </span>
                     )}
                   </div>
-                  <div className="font-mono text-xs text-slate-400 truncate">
-                    {shortenSuiAddress(entry.player, 4, 8)}
-                    {entry.discordHandle ? ` · @${entry.discordHandle}` : ''}
+                  <div className="mt-0.5 flex items-center gap-1 text-[11px] leading-tight text-slate-400 font-mono tabular-nums truncate">
+                    <span className="truncate">
+                      {entry.discordHandle
+                        ? `@${entry.discordHandle}`
+                        : shortenSuiAddress(entry.player, 4, 4)}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="shrink-0">{entry.gamesPlayed}g</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="shrink-0 text-emerald-300">
+                      {entry.bestScore.toLocaleString()} best
+                    </span>
                   </div>
                 </div>
               </div>
-              <div className="text-right shrink-0">
-                <div className="font-mono text-base font-extrabold text-[#60B4FF] tabular-nums">
+              <div className="shrink-0 text-right tabular-nums">
+                <div className="font-mono text-sm font-extrabold leading-tight text-[#60B4FF]">
                   {entry.totalPoints.toLocaleString()}
                 </div>
-                <div className="text-[11px] text-slate-500">pts</div>
+                <div className="mt-0.5 font-mono text-[10px] leading-tight text-slate-400">
+                  {entry.averageScore.toLocaleString()} avg
+                </div>
               </div>
-            </div>
-
-            <div className="mt-3 flex items-center justify-between border-t border-white/[0.06] pt-2.5 text-xs font-mono tabular-nums text-slate-300">
-              <span>{entry.gamesPlayed} games</span>
-              <span>{entry.averageScore.toLocaleString()} avg</span>
-              <span className="text-emerald-300">
-                {entry.bestScore.toLocaleString()} best
-              </span>
-            </div>
-          </div>
-        ))}
+            </li>
+          ))}
+        </ul>
       </div>
 
-      <div className="mt-6 hidden md:block overflow-x-auto rounded-2xl border border-white/[0.08] bg-[#040915]/90">
-        <table className="w-full min-w-[660px] text-left border-collapse">
+      {/* Compact desktop table */}
+      <div className="hidden md:block overflow-x-auto">
+        <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-white/[0.08] text-xs font-semibold text-slate-400">
-              <th className="py-3.5 pl-4 pr-3 w-20">Rank</th>
-              <th className="py-3.5 px-3">Player</th>
-              <th className="py-3.5 px-3 text-right">Total Points</th>
-              <th className="py-3.5 px-3 text-right">Games</th>
-              <th className="py-3.5 px-3 text-right">Avg Score</th>
-              <th className="py-3.5 pl-3 pr-4 text-right">Best Score</th>
+              <th className="py-2.5 pl-4 pr-2 w-16">Rank</th>
+              <th className="py-2.5 px-3">Player</th>
+              <th className="py-2.5 px-2.5 text-right w-20">Games</th>
+              <th className="py-2.5 px-2.5 text-right w-24">Avg Score</th>
+              <th className="py-2.5 px-2.5 text-right w-24">Best</th>
+              <th className="py-2.5 pl-2.5 pr-4 text-right w-28">Total Pts</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-white/[0.06] text-sm">
@@ -410,12 +278,14 @@ export function LeaderboardScreen({
                 className={
                   entry.isCurrentPlayer
                     ? 'bg-[#4DA2FF]/12'
-                    : 'hover:bg-white/[0.02] transition-colors'
+                    : entry.rank === 1
+                      ? 'bg-amber-500/[0.04] hover:bg-amber-500/[0.07] transition-colors'
+                      : 'hover:bg-white/[0.02] transition-colors'
                 }
               >
-                <td className="py-3.5 pl-4 pr-3">{renderRankBadge(entry.rank)}</td>
-                <td className="py-3.5 px-3">
-                  <div className="flex items-center gap-3 min-w-0">
+                <td className="py-2.5 pl-4 pr-2">{renderRankBadge(entry.rank)}</td>
+                <td className="py-2.5 px-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <PlayerAvatar
                       displayName={entry.displayName}
                       avatarUrl={entry.avatarUrl}
@@ -424,58 +294,66 @@ export function LeaderboardScreen({
                       size="sm"
                     />
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2 font-semibold text-slate-100 truncate">
+                      <div className="flex items-center gap-1.5 text-sm font-semibold leading-tight text-slate-100 truncate">
                         <span className="truncate">{entry.displayName}</span>
                         {entry.isCurrentPlayer && (
-                          <span className="text-[11px] font-bold text-[#4DA2FF]">
+                          <span className="shrink-0 text-[11px] font-bold text-[#4DA2FF]">
                             · You
                           </span>
                         )}
                       </div>
-                      <div className="font-mono text-xs text-slate-400 truncate">
-                        {shortenSuiAddress(entry.player, 4, 8)}
+                      <div className="mt-0.5 font-mono text-[11px] leading-tight text-slate-400 truncate">
+                        {shortenSuiAddress(entry.player, 4, 6)}
                         {entry.discordHandle ? ` · @${entry.discordHandle}` : ''}
                       </div>
                     </div>
                   </div>
                 </td>
-                <td className="py-3.5 px-3 text-right font-mono font-bold text-[#60B4FF] tabular-nums">
-                  {entry.totalPoints.toLocaleString()}
-                </td>
-                <td className="py-3.5 px-3 text-right font-mono text-slate-200 tabular-nums">
+                <td className="py-2.5 px-2.5 text-right font-mono text-xs text-slate-200 tabular-nums">
                   {entry.gamesPlayed}
                 </td>
-                <td className="py-3.5 px-3 text-right font-mono text-slate-200 tabular-nums">
+                <td className="py-2.5 px-2.5 text-right font-mono text-xs text-slate-200 tabular-nums">
                   {entry.averageScore.toLocaleString()}
                 </td>
-                <td className="py-3.5 pl-3 pr-4 text-right font-mono font-semibold text-emerald-300 tabular-nums">
+                <td className="py-2.5 px-2.5 text-right font-mono text-xs font-semibold text-emerald-300 tabular-nums">
                   {entry.bestScore.toLocaleString()}
+                </td>
+                <td className="py-2.5 pl-2.5 pr-4 text-right font-mono text-sm font-bold text-[#60B4FF] tabular-nums">
+                  {entry.totalPoints.toLocaleString()}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-    </>
+    </div>
   );
 
   const renderOffChainRows = (entries: LeaderboardEntry[]) => (
-    <>
-      {renderOffChainPodium(entries)}
-
-      <div className="mt-6 space-y-2.5 md:hidden">
-        {entries.map((entry) => (
-          <div
-            key={entry.playerId}
-            className={`rounded-2xl border p-3.5 ${
-              entry.isCurrentPlayer
-                ? 'border-[#4DA2FF]/50 bg-[#4DA2FF]/12'
-                : 'border-white/[0.08] bg-[#040915]/85'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-10 shrink-0">{renderRankBadge(entry.rank)}</div>
+    <div className="mt-4 overflow-hidden rounded-2xl border border-white/[0.08] bg-[#040915]/90">
+      {/* Compact mobile list */}
+      <div className="md:hidden">
+        <div className="flex items-center justify-between border-b border-white/[0.08] px-3 py-2 text-[11px] font-semibold text-slate-400">
+          <div className="flex items-center gap-2.5">
+            <span className="w-8">Rank</span>
+            <span>Player</span>
+          </div>
+          <span>Points</span>
+        </div>
+        <ul className="divide-y divide-white/[0.06]">
+          {entries.map((entry) => (
+            <li
+              key={entry.playerId}
+              className={`flex items-center justify-between gap-2.5 px-3 py-2 ${
+                entry.isCurrentPlayer
+                  ? 'bg-[#4DA2FF]/12'
+                  : entry.rank === 1
+                    ? 'bg-amber-500/[0.04]'
+                    : ''
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <div className="w-8 shrink-0">{renderRankBadge(entry.rank)}</div>
                 <PlayerAvatar
                   displayName={entry.effectiveDisplayName}
                   avatarUrl={entry.avatarUrl}
@@ -483,59 +361,56 @@ export function LeaderboardScreen({
                   preset={entry.customAvatarPreset}
                   size="sm"
                 />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-100 truncate">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1 text-[13px] font-semibold leading-tight text-slate-100">
                     <span className="truncate">{entry.effectiveDisplayName}</span>
                     {entry.isCurrentPlayer && (
-                      <span className="text-[11px] font-bold text-[#4DA2FF]">
-                        You
+                      <span className="shrink-0 text-[11px] font-bold text-[#4DA2FF]">
+                        · You
                       </span>
                     )}
                   </div>
-                  <div className="text-xs text-slate-400 truncate">
-                    {entry.discordUsername
-                      ? `@${entry.discordUsername}`
-                      : entry.suiAddress
-                        ? shortenSuiAddress(entry.suiAddress, 4, 8)
-                        : 'Unified Player'}
-                    {' · '}
-                    <span className="text-emerald-300">
-                      {entry.onChainGames} on-chain
+                  <div className="mt-0.5 flex items-center gap-1 text-[11px] leading-tight text-slate-400 font-mono tabular-nums truncate">
+                    <span className="truncate">
+                      {entry.discordUsername
+                        ? `@${entry.discordUsername}`
+                        : entry.suiAddress
+                          ? shortenSuiAddress(entry.suiAddress, 4, 4)
+                          : 'Unified'}
                     </span>
-                    {' · '}
-                    <span>{entry.offChainGames} off-chain</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="shrink-0">{entry.completedGames}g</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="shrink-0 text-emerald-300">
+                      {entry.bestScore.toLocaleString()} best
+                    </span>
                   </div>
                 </div>
               </div>
-              <div className="text-right shrink-0">
-                <div className="font-mono text-base font-extrabold text-[#60B4FF] tabular-nums">
+              <div className="shrink-0 text-right tabular-nums">
+                <div className="font-mono text-sm font-extrabold leading-tight text-[#60B4FF]">
                   {entry.totalPoints.toLocaleString()}
                 </div>
-                <div className="text-[11px] text-slate-500">pts</div>
+                <div className="mt-0.5 font-mono text-[10px] leading-tight text-slate-400">
+                  {entry.averageScore.toLocaleString()} avg
+                </div>
               </div>
-            </div>
-
-            <div className="mt-3 flex items-center justify-between border-t border-white/[0.06] pt-2.5 text-xs font-mono tabular-nums text-slate-300">
-              <span>{entry.completedGames} games</span>
-              <span>{entry.averageScore.toLocaleString()} avg</span>
-              <span className="text-emerald-300">
-                {entry.bestScore.toLocaleString()} best
-              </span>
-            </div>
-          </div>
-        ))}
+            </li>
+          ))}
+        </ul>
       </div>
 
-      <div className="mt-6 hidden md:block overflow-x-auto rounded-2xl border border-white/[0.08] bg-[#040915]/90">
-        <table className="w-full min-w-[660px] text-left border-collapse">
+      {/* Compact desktop table */}
+      <div className="hidden md:block overflow-x-auto">
+        <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-white/[0.08] text-xs font-semibold text-slate-400">
-              <th className="py-3.5 pl-4 pr-3 w-20">Rank</th>
-              <th className="py-3.5 px-3">Player</th>
-              <th className="py-3.5 px-3 text-right">Total Points</th>
-              <th className="py-3.5 px-3 text-right">Games</th>
-              <th className="py-3.5 px-3 text-right">Avg Score</th>
-              <th className="py-3.5 pl-3 pr-4 text-right">Best Score</th>
+              <th className="py-2.5 pl-4 pr-2 w-16">Rank</th>
+              <th className="py-2.5 px-3">Player</th>
+              <th className="py-2.5 px-2.5 text-right w-20">Games</th>
+              <th className="py-2.5 px-2.5 text-right w-24">Avg Score</th>
+              <th className="py-2.5 px-2.5 text-right w-24">Best</th>
+              <th className="py-2.5 pl-2.5 pr-4 text-right w-28">Total Pts</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-white/[0.06] text-sm">
@@ -545,12 +420,14 @@ export function LeaderboardScreen({
                 className={
                   entry.isCurrentPlayer
                     ? 'bg-[#4DA2FF]/12'
-                    : 'hover:bg-white/[0.02] transition-colors'
+                    : entry.rank === 1
+                      ? 'bg-amber-500/[0.04] hover:bg-amber-500/[0.07] transition-colors'
+                      : 'hover:bg-white/[0.02] transition-colors'
                 }
               >
-                <td className="py-3.5 pl-4 pr-3">{renderRankBadge(entry.rank)}</td>
-                <td className="py-3.5 px-3">
-                  <div className="flex items-center gap-3 min-w-0">
+                <td className="py-2.5 pl-4 pr-2">{renderRankBadge(entry.rank)}</td>
+                <td className="py-2.5 px-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <PlayerAvatar
                       displayName={entry.effectiveDisplayName}
                       avatarUrl={entry.avatarUrl}
@@ -559,19 +436,19 @@ export function LeaderboardScreen({
                       size="sm"
                     />
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2 font-semibold text-slate-100 truncate">
+                      <div className="flex items-center gap-1.5 text-sm font-semibold leading-tight text-slate-100 truncate">
                         <span className="truncate">{entry.effectiveDisplayName}</span>
                         {entry.isCurrentPlayer && (
-                          <span className="text-[11px] font-bold text-[#4DA2FF]">
+                          <span className="shrink-0 text-[11px] font-bold text-[#4DA2FF]">
                             · You
                           </span>
                         )}
                       </div>
-                      <div className="text-xs text-slate-400 truncate">
+                      <div className="mt-0.5 text-[11px] leading-tight text-slate-400 truncate">
                         {entry.discordUsername
                           ? `@${entry.discordUsername}`
                           : entry.suiAddress
-                            ? shortenSuiAddress(entry.suiAddress, 4, 8)
+                            ? shortenSuiAddress(entry.suiAddress, 4, 6)
                             : 'Unified Player'}
                         {' · '}
                         <span className="text-emerald-300">
@@ -583,24 +460,24 @@ export function LeaderboardScreen({
                     </div>
                   </div>
                 </td>
-                <td className="py-3.5 px-3 text-right font-mono font-bold text-[#60B4FF] tabular-nums">
-                  {entry.totalPoints.toLocaleString()}
-                </td>
-                <td className="py-3.5 px-3 text-right font-mono text-slate-200 tabular-nums">
+                <td className="py-2.5 px-2.5 text-right font-mono text-xs text-slate-200 tabular-nums">
                   {entry.completedGames}
                 </td>
-                <td className="py-3.5 px-3 text-right font-mono text-slate-200 tabular-nums">
+                <td className="py-2.5 px-2.5 text-right font-mono text-xs text-slate-200 tabular-nums">
                   {entry.averageScore.toLocaleString()}
                 </td>
-                <td className="py-3.5 pl-3 pr-4 text-right font-mono font-semibold text-emerald-300 tabular-nums">
+                <td className="py-2.5 px-2.5 text-right font-mono text-xs font-semibold text-emerald-300 tabular-nums">
                   {entry.bestScore.toLocaleString()}
+                </td>
+                <td className="py-2.5 pl-2.5 pr-4 text-right font-mono text-sm font-bold text-[#60B4FF] tabular-nums">
+                  {entry.totalPoints.toLocaleString()}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-    </>
+    </div>
   );
 
   return (
@@ -776,19 +653,57 @@ export function LeaderboardScreen({
               ) : (
                 <>
                   <div className="rounded-2xl border border-white/[0.08] bg-[#040915]/85 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div>
-                      <div className="flex items-center gap-2 text-xs font-semibold text-[#60B4FF]">
-                        <ShieldCheck className="h-3.5 w-3.5" />
-                        <span>Your On-Chain Standing</span>
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <PlayerAvatar
+                        displayName={
+                          player?.effectiveDisplayName ??
+                          onChainAllTime?.myEntry?.displayName ??
+                          onChainProfile?.displayName ??
+                          `Sui ${shortenSuiAddress(zkLogin.suiAddress, 4, 8)}`
+                        }
+                        avatarUrl={
+                          player?.avatarUrl ??
+                          onChainAllTime?.myEntry?.avatarUrl ??
+                          null
+                        }
+                        discordAvatarUrl={
+                          player?.discordAvatarUrl ??
+                          onChainAllTime?.myEntry?.discordAvatarUrl ??
+                          null
+                        }
+                        preset={
+                          player?.customAvatarPreset ??
+                          onChainAllTime?.myEntry?.avatarPreset ??
+                          onChainProfile?.avatarPreset ??
+                          'sui_droplet'
+                        }
+                        size="md"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-[#60B4FF]">
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          <span>Your On-Chain Standing</span>
+                        </div>
+                        <h2 className="mt-0.5 font-display text-xl font-bold text-slate-50 truncate">
+                          {player?.effectiveDisplayName ??
+                            onChainAllTime?.myEntry?.displayName ??
+                            onChainProfile?.displayName ??
+                            `Sui ${shortenSuiAddress(zkLogin.suiAddress, 4, 8)}`}
+                        </h2>
+                        <div className="font-mono text-xs text-slate-400 truncate">
+                          {shortenSuiAddress(zkLogin.suiAddress, 4, 8)}
+                          {player?.discordUsername
+                            ? ` · @${player.discordUsername}`
+                            : onChainAllTime?.myEntry?.discordHandle
+                              ? ` · @${onChainAllTime.myEntry.discordHandle}`
+                              : ''}
+                        </div>
                       </div>
-                      <h2 className="mt-0.5 font-mono text-lg sm:text-xl font-bold text-slate-50">
-                        {shortenSuiAddress(zkLogin.suiAddress, 4, 8)}
-                      </h2>
                     </div>
                     <button
                       type="button"
                       onClick={onOpenProfile}
-                      className="cursor-pointer text-xs font-semibold text-[#60B4FF] hover:text-sky-300 hover:underline self-start sm:self-center"
+                      className="cursor-pointer text-xs font-semibold text-[#60B4FF] hover:text-sky-300 hover:underline self-start sm:self-center shrink-0"
                     >
                       Open Sui Profile
                     </button>

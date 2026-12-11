@@ -14,6 +14,7 @@ import {
 import { SuiGrpcClient } from '@mysten/sui/grpc';
 import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
 import { Transaction } from '@mysten/sui/transactions';
+import { toBase64 } from '@mysten/sui/utils';
 import { generateNonce, generateRandomness, jwtToAddress } from '@mysten/sui/zklogin';
 import { createApp } from '../server.ts';
 import {
@@ -28,6 +29,12 @@ import {
   issueZkLoginSessionToken,
   type VerifiedGoogleIdClaims,
 } from '../server/zklogin.ts';
+import {
+  SponsorError,
+  createSponsorService,
+  getSponsorConfigStatus,
+  validateQuickfireSponsoredTxKind,
+} from '../server/suiSponsor.ts';
 import {
   encodeDiscordAttestation,
   encodeRoundAttestation,
@@ -280,6 +287,7 @@ async function main() {
     SKIP_SERVER_LISTEN: process.env.SKIP_SERVER_LISTEN,
     GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
     ENOKI_API_KEY: process.env.ENOKI_API_KEY,
+    ENOKI_PRIVATE_KEY: process.env.ENOKI_PRIVATE_KEY,
     ZKLOGIN_PROVER_URL: process.env.ZKLOGIN_PROVER_URL,
     ZKLOGIN_SALT_SECRET: process.env.ZKLOGIN_SALT_SECRET,
     ZKLOGIN_SESSION_SECRET: process.env.ZKLOGIN_SESSION_SECRET,
@@ -297,6 +305,7 @@ async function main() {
   process.env.SKIP_SERVER_LISTEN = 'true';
   process.env.GOOGLE_CLIENT_ID = testGoogleClientId;
   delete process.env.ENOKI_API_KEY;
+  delete process.env.ENOKI_PRIVATE_KEY;
   delete process.env.ZKLOGIN_PROVER_URL;
   process.env.ZKLOGIN_SALT_SECRET = testSaltSecret;
   process.env.ZKLOGIN_SESSION_SECRET = testSessionSecret;
@@ -477,6 +486,29 @@ async function main() {
     assert.equal(urlRes.status, 200);
     assert.ok(urlRes.data.url.includes('accounts.google.com'));
 
+    const publishedOriginRes = await apiJson<{ url: string; redirectUri: string }>(
+      baseUrl,
+      `/api/zklogin/url?nonce=${encodeURIComponent(nonce)}&redirectOrigin=${encodeURIComponent('https://suiquickfire.ai.studio')}`,
+    );
+    assert.equal(publishedOriginRes.status, 200);
+    assert.equal(
+      publishedOriginRes.data.redirectUri,
+      'https://suiquickfire.ai.studio/auth/google/callback',
+    );
+
+    const untrustedOriginRes = await apiJson<{ error: string }>(
+      baseUrl,
+      `/api/zklogin/url?nonce=${encodeURIComponent(nonce)}&redirectOrigin=${encodeURIComponent('https://evil.example.com')}`,
+    );
+    assert.equal(untrustedOriginRes.status, 400);
+    assert.equal(untrustedOriginRes.data.error, 'INVALID_REDIRECT_ORIGIN');
+
+    const callbackPageRes = await fetch(`${baseUrl}/auth/google/callback`);
+    assert.equal(callbackPageRes.status, 200);
+    const callbackHtml = await callbackPageRes.text();
+    assert.ok(callbackHtml.includes('/#zklogin_id_token='));
+    assert.ok(callbackHtml.includes('BroadcastChannel'));
+
     const sub = 'google-oidc-sub-phase3-001';
     const idToken = makeFakeGoogleJwt({
       iss: 'https://accounts.google.com',
@@ -612,6 +644,79 @@ async function main() {
     );
     assert.equal(proverRes.status, 503);
     assert.equal(proverRes.data.error, 'PROVER_NOT_CONFIGURED');
+
+    // Prover returning 200 with incomplete payload must be rejected 502 (never forwarded as 200 {});
+    // valid wrapped { data: { ... } } payload must unwrap and pass through cleanly
+    let proverMode: 'incomplete' | 'valid' = 'incomplete';
+    const mockProverServer = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (proverMode === 'incomplete') {
+        res.end(JSON.stringify({ data: { unexpected: true } }));
+      } else {
+        res.end(
+          JSON.stringify({
+            data: {
+              proofPoints: { a: ['1'], b: [['2']], c: ['3'] },
+              issBase64Details: { value: 'aHR0cHM6Ly9hY2NvdW50cy5nb29nbGUuY29t', indexMod4: 2 },
+              headerBase64: 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9',
+            },
+          }),
+        );
+      }
+    });
+    await new Promise<void>((resolve) => {
+      mockProverServer.listen(0, '127.0.0.1', () => resolve());
+    });
+    const mockProverUrl = `http://127.0.0.1:${(mockProverServer.address() as AddressInfo).port}/v1`;
+    process.env.ZKLOGIN_PROVER_URL = mockProverUrl;
+    try {
+      const incompleteProofRes = await apiJson<{ error: string }>(
+        baseUrl,
+        '/api/sui/zklogin/prove',
+        {
+          method: 'POST',
+          zkToken,
+          body: {
+            jwt: idToken,
+            extendedEphemeralPublicKey: '123456',
+            maxEpoch,
+            jwtRandomness: randomness,
+            salt: expectedSalt,
+          },
+        },
+      );
+      assert.equal(incompleteProofRes.status, 502);
+      assert.equal(incompleteProofRes.data.error, 'ZKLOGIN_PROVER_INCOMPLETE');
+
+      proverMode = 'valid';
+      const validProofRes = await apiJson<{
+        proofPoints?: unknown;
+        issBase64Details?: unknown;
+        headerBase64?: string;
+      }>(baseUrl, '/api/sui/zklogin/prove', {
+        method: 'POST',
+        zkToken,
+        body: {
+          jwt: idToken,
+          extendedEphemeralPublicKey: '123456',
+          maxEpoch,
+          jwtRandomness: randomness,
+          salt: expectedSalt,
+        },
+      });
+      assert.equal(validProofRes.status, 200);
+      assert.ok(validProofRes.data.proofPoints);
+      assert.ok(validProofRes.data.issBase64Details);
+      assert.equal(
+        validProofRes.data.headerBase64,
+        'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9',
+      );
+    } finally {
+      delete process.env.ZKLOGIN_PROVER_URL;
+      await new Promise<void>((resolve, reject) =>
+        mockProverServer.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
 
     // Mismatched playerAddress must fail 403
     const mismatchRes = await apiJson<{ error: string }>(
@@ -1296,6 +1401,290 @@ async function main() {
     );
     assert.equal(chList.status, 200);
     assert.ok(Array.isArray(chList.data.challenges));
+
+    console.log('6b. Testing Testnet Gas Sponsorship (allowlist validation, auth guards, wallet/Enoki mock routes)...');
+    const mockSponsorKp = new Ed25519Keypair();
+    const unconfiguredSponsor = getSponsorConfigStatus({
+      sponsorPrivateKey: '',
+      enokiApiKey: '',
+    });
+    assert.equal(unconfiguredSponsor.enabled, false);
+    assert.equal(unconfiguredSponsor.mode, 'none');
+
+    const walletSponsorCfg = getSponsorConfigStatus({
+      sponsorPrivateKey: mockSponsorKp.getSecretKey(),
+      enokiApiKey: '',
+    });
+    assert.equal(walletSponsorCfg.enabled, true);
+    assert.equal(walletSponsorCfg.mode, 'wallet');
+    assert.equal(
+      walletSponsorCfg.sponsorAddress,
+      mockSponsorKp.toSuiAddress().toLowerCase(),
+    );
+
+    const enokiPublicOnlyCfg = getSponsorConfigStatus({
+      sponsorPrivateKey: '',
+      enokiApiKey: 'enoki_public_test_placeholder',
+      enokiPrivateKey: '',
+    });
+    assert.equal(enokiPublicOnlyCfg.enabled, false);
+    assert.equal(enokiPublicOnlyCfg.mode, 'none');
+
+    const enokiAccidentalPublicPrivateCfg = getSponsorConfigStatus({
+      sponsorPrivateKey: '',
+      enokiApiKey: 'enoki_public_test_placeholder',
+      enokiPrivateKey: 'enoki_public_wrong_key',
+    });
+    assert.equal(enokiAccidentalPublicPrivateCfg.enabled, false);
+    assert.equal(enokiAccidentalPublicPrivateCfg.mode, 'none');
+
+    const enokiSponsorCfg = getSponsorConfigStatus({
+      sponsorPrivateKey: '',
+      enokiApiKey: 'enoki_public_test_placeholder',
+      enokiPrivateKey: 'enoki_private_test_placeholder',
+    });
+    assert.equal(enokiSponsorCfg.enabled, true);
+    assert.equal(enokiSponsorCfg.mode, 'enoki');
+
+    const enokiLegacyPrivateCfg = getSponsorConfigStatus({
+      sponsorPrivateKey: '',
+      enokiApiKey: 'enoki_private_test_placeholder',
+      enokiPrivateKey: '',
+    });
+    assert.equal(enokiLegacyPrivateCfg.enabled, true);
+    assert.equal(enokiLegacyPrivateCfg.mode, 'enoki');
+
+    const dummyClient = new SuiGrpcClient({
+      network: 'testnet',
+      baseUrl: SUI_TESTNET_GRPC_URL,
+    });
+
+    // Public-only Enoki key must fail honestly with SPONSOR_NOT_CONFIGURED instead of calling Enoki sponsor API
+    const publicOnlySponsorSvc = createSponsorService(verifierConfig.packageId, {
+      sponsorPrivateKey: '',
+      enokiApiKey: 'enoki_public_test_placeholder',
+      enokiPrivateKey: '',
+    });
+    const publicOnlyTx = buildCreateProfileTx({
+      displayName: 'PublicOnly',
+      avatarPreset: 'sui_droplet',
+    });
+    const publicOnlyKindBytes = toBase64(
+      await publicOnlyTx.build({ client: dummyClient, onlyTransactionKind: true }),
+    );
+    await assert.rejects(
+      () =>
+        publicOnlySponsorSvc.sponsorTransaction({
+          transactionKindBytes: publicOnlyKindBytes,
+          senderAddress: zkSessionRes.data.suiAddress,
+        }),
+      (err: unknown) => err instanceof SponsorError && err.code === 'SPONSOR_NOT_CONFIGURED',
+    );
+
+    // Valid Quickfire MoveCall passes allowlist
+    const allowedCreateTx = buildCreateProfileTx({
+      displayName: 'SponsorPilot',
+      avatarPreset: 'sui_droplet',
+    });
+    const allowedKindBytes = toBase64(
+      await allowedCreateTx.build({ client: dummyClient, onlyTransactionKind: true }),
+    );
+    const validatedAllowed = validateQuickfireSponsoredTxKind(
+      allowedKindBytes,
+      verifierConfig.packageId,
+    );
+    assert.equal(validatedAllowed.moveTargets.length, 1);
+    assert.ok(validatedAllowed.moveTargets[0].endsWith('::quickfire::create_profile'));
+
+    // Disallowed TransferObjects / GasCoin usage must be rejected
+    const abuseTransferTx = new Transaction();
+    abuseTransferTx.transferObjects([abuseTransferTx.gas], zkSessionRes.data.suiAddress);
+    const abuseTransferBytes = toBase64(
+      await abuseTransferTx.build({ client: dummyClient, onlyTransactionKind: true }),
+    );
+    assert.throws(
+      () => validateQuickfireSponsoredTxKind(abuseTransferBytes, verifierConfig.packageId),
+      (err: unknown) => err instanceof SponsorError && err.code === 'DISALLOWED_TRANSACTION',
+    );
+
+    // Foreign Move package must be rejected
+    const foreignMoveTx = new Transaction();
+    foreignMoveTx.moveCall({
+      target: '0x2::coin::zero',
+      typeArguments: ['0x2::sui::SUI'],
+    });
+    const foreignMoveBytes = toBase64(
+      await foreignMoveTx.build({ client: dummyClient, onlyTransactionKind: true }),
+    );
+    assert.throws(
+      () => validateQuickfireSponsoredTxKind(foreignMoveBytes, verifierConfig.packageId),
+      (err: unknown) => err instanceof SponsorError && err.code === 'DISALLOWED_TRANSACTION',
+    );
+
+    // Unknown function on Quickfire package must be rejected
+    const unknownFnTx = new Transaction();
+    unknownFnTx.moveCall({
+      target: `${verifierConfig.packageId}::quickfire::nonexistent_admin_fn`,
+      arguments: [],
+    });
+    const unknownFnBytes = toBase64(
+      await unknownFnTx.build({ client: dummyClient, onlyTransactionKind: true }),
+    );
+    assert.throws(
+      () => validateQuickfireSponsoredTxKind(unknownFnBytes, verifierConfig.packageId),
+      (err: unknown) => err instanceof SponsorError && err.code === 'DISALLOWED_TRANSACTION',
+    );
+
+    // Direct GasCoin argument in MoveCall must be rejected
+    const gasArgTx = new Transaction();
+    gasArgTx.moveCall({
+      target: `${verifierConfig.packageId}::quickfire::create_profile`,
+      arguments: [gasArgTx.gas],
+    });
+    const gasArgBytes = toBase64(
+      await gasArgTx.build({ client: dummyClient, onlyTransactionKind: true }),
+    );
+    assert.throws(
+      () => validateQuickfireSponsoredTxKind(gasArgBytes, verifierConfig.packageId),
+      (err: unknown) => err instanceof SponsorError && err.code === 'DISALLOWED_TRANSACTION',
+    );
+
+    // Exercise Express sponsor routes with mock sponsor service
+    let capturedSponsorSender = '';
+    const sponsorApp = await createApp({
+      enableVite: false,
+      zkLoginOptions: {
+        verifyIdToken: async (tok, expectedClientId) => {
+          const stored = claimsStore.get(tok);
+          if (!stored || stored.aud !== expectedClientId) {
+            throw new Error('Mock Google ID token rejected.');
+          }
+          return stored;
+        },
+      },
+      suiOptions: {
+        verifierConfig,
+        sponsorOptions: {
+          sponsorPrivateKey: mockSponsorKp.getSecretKey(),
+          createSponsoredTx: async ({ senderAddress }) => {
+            capturedSponsorSender = senderAddress;
+            return {
+              mode: 'enoki',
+              bytes: toBase64(new Uint8Array([1, 2, 3, 4])),
+              digest: 'MockSponsoredDigest11111111111111111111111',
+              sponsorSignature: null,
+              sponsorAddress: null,
+            };
+          },
+          executeEnokiSponsoredTx: async ({ digest }) => ({
+            digest,
+          }),
+        },
+      },
+    });
+    const sponsorServer = await new Promise<ReturnType<typeof sponsorApp.listen>>(
+      (resolve) => {
+        const s = sponsorApp.listen(0, '127.0.0.1', () => resolve(s));
+      },
+    );
+    const sponsorBaseUrl = `http://127.0.0.1:${(sponsorServer.address() as AddressInfo).port}`;
+
+    try {
+      const zkStatusSponsorRes = await apiJson<{
+        gasSponsorship?: { enabled: boolean; mode: string; sponsorAddress: string | null };
+      }>(sponsorBaseUrl, '/api/zklogin/status');
+      assert.equal(zkStatusSponsorRes.status, 200);
+      assert.equal(zkStatusSponsorRes.data.gasSponsorship?.enabled, true);
+      assert.equal(zkStatusSponsorRes.data.gasSponsorship?.mode, 'wallet');
+      assert.equal(
+        zkStatusSponsorRes.data.gasSponsorship?.sponsorAddress,
+        mockSponsorKp.toSuiAddress().toLowerCase(),
+      );
+
+      const suiStatusSponsorRes = await apiJson<SuiNetworkStatus>(
+        sponsorBaseUrl,
+        '/api/sui/status',
+      );
+      assert.equal(suiStatusSponsorRes.status, 200);
+      assert.equal(suiStatusSponsorRes.data.gasSponsorship?.enabled, true);
+
+      // Unauthenticated request must fail 401
+      const unauthSponsor = await apiJson<{ error: string }>(
+        sponsorBaseUrl,
+        '/api/sui/sponsor',
+        {
+          method: 'POST',
+          body: { transactionKindBytes: allowedKindBytes },
+        },
+      );
+      assert.equal(unauthSponsor.status, 401);
+      assert.equal(unauthSponsor.data.error, 'ZKLOGIN_REQUIRED');
+
+      const unauthSponsorExec = await apiJson<{ error: string }>(
+        sponsorBaseUrl,
+        '/api/sui/sponsor/execute',
+        {
+          method: 'POST',
+          body: { digest: 'MockDigest', signature: 'MockSig' },
+        },
+      );
+      assert.equal(unauthSponsorExec.status, 401);
+      assert.equal(unauthSponsorExec.data.error, 'ZKLOGIN_REQUIRED');
+
+      // Disallowed tx via HTTP endpoint must fail 403
+      const disallowedHttp = await apiJson<{ error: string }>(
+        sponsorBaseUrl,
+        '/api/sui/sponsor',
+        {
+          method: 'POST',
+          zkToken,
+          body: { transactionKindBytes: foreignMoveBytes },
+        },
+      );
+      assert.equal(disallowedHttp.status, 403);
+      assert.equal(disallowedHttp.data.error, 'DISALLOWED_TRANSACTION');
+
+      // Allowed tx via HTTP endpoint returns sponsored payload
+      const allowedHttp = await apiJson<{
+        mode: string;
+        bytes: string;
+        digest: string | null;
+      }>(sponsorBaseUrl, '/api/sui/sponsor', {
+        method: 'POST',
+        zkToken,
+        body: { transactionKindBytes: allowedKindBytes },
+      });
+      assert.equal(allowedHttp.status, 200);
+      assert.equal(capturedSponsorSender, zkSessionRes.data.suiAddress);
+      assert.equal(allowedHttp.data.mode, 'enoki');
+      assert.equal(
+        allowedHttp.data.digest,
+        'MockSponsoredDigest11111111111111111111111',
+      );
+
+      // Execute sponsored endpoint returns digest
+      const execHttp = await apiJson<{ digest: string }>(
+        sponsorBaseUrl,
+        '/api/sui/sponsor/execute',
+        {
+          method: 'POST',
+          zkToken,
+          body: {
+            digest: 'MockSponsoredDigest11111111111111111111111',
+            signature: 'mockUserSignatureBase64',
+          },
+        },
+      );
+      assert.equal(execHttp.status, 200);
+      assert.equal(
+        execHttp.data.digest,
+        'MockSponsoredDigest11111111111111111111111',
+      );
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        sponsorServer.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
 
     async function simulateTx(
       client: SuiGrpcClient,

@@ -124,10 +124,21 @@ async function apiFetch<T>(
     }
   }
 
-  const data = (await response.json().catch(() => ({}))) as Record<
-    string,
-    unknown
-  >;
+  const rawText = await response.text().catch(() => '');
+  let data: Record<string, unknown> = {};
+  let parsedJsonOk = true;
+  if (rawText.trim().length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(rawText);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        data = parsed as Record<string, unknown>;
+      } else {
+        parsedJsonOk = false;
+      }
+    } catch {
+      parsedJsonOk = false;
+    }
+  }
 
   if (!response.ok) {
     const fallbackStatusMessage =
@@ -149,6 +160,14 @@ async function apiFetch<T>(
             (v): v is string => typeof v === 'string',
           )
         : undefined,
+    );
+  }
+
+  if (!parsedJsonOk) {
+    throw new ApiError(
+      'Server returned an unexpected response format. Please retry.',
+      502,
+      'INVALID_JSON_RESPONSE',
     );
   }
 
@@ -213,6 +232,14 @@ export async function logoutSession(): Promise<void> {
   } finally {
     setInMemorySessionToken(null);
   }
+}
+
+export async function unlinkDiscordAccount(): Promise<{
+  player: PlayerProfile;
+}> {
+  return apiFetch<{ player: PlayerProfile }>('/api/auth/discord/unlink', {
+    method: 'POST',
+  });
 }
 
 export async function updatePlayerProfile(payload: {
@@ -519,6 +546,11 @@ export async function getZkLoginStatus(): Promise<{
   callbackPath: string;
   network: string;
   missingEnvVars: string[];
+  gasSponsorship?: {
+    enabled: boolean;
+    mode: 'wallet' | 'enoki' | 'none';
+    sponsorAddress: string | null;
+  };
 }> {
   return apiFetch('/api/zklogin/status');
 }
@@ -611,6 +643,32 @@ export async function requestZkLoginProof(payload: {
   salt: string;
 }): Promise<unknown> {
   return apiFetch('/api/sui/zklogin/prove', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function requestSponsoredTransaction(payload: {
+  transactionKindBytes: string;
+  jwt?: string;
+}): Promise<{
+  mode: 'wallet' | 'enoki';
+  bytes: string;
+  digest: string | null;
+  sponsorSignature: string | null;
+  sponsorAddress: string | null;
+}> {
+  return apiFetch('/api/sui/sponsor', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function executeSponsoredTransaction(payload: {
+  digest: string;
+  signature: string;
+}): Promise<{ digest: string }> {
+  return apiFetch('/api/sui/sponsor/execute', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

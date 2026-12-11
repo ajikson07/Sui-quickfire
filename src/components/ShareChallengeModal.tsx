@@ -10,6 +10,7 @@ import {
   Send,
   Share2,
   Sparkles,
+  Trophy,
   X,
 } from 'lucide-react';
 import type {
@@ -159,6 +160,7 @@ export function ShareChallengeModal({
       state: posterParams.state,
       challengerName: posterParams.challenger.displayName,
       opponentName: posterParams.opponent?.displayName ?? null,
+      winner: posterParams.winner ?? null,
       scheduledAt: posterParams.scheduledAt,
       shareUrl: posterParams.shareUrl,
     });
@@ -195,6 +197,7 @@ export function ShareChallengeModal({
     state: posterParams.state,
     challengerName: posterParams.challenger.displayName,
     opponentName: posterParams.opponent?.displayName ?? null,
+    winner: posterParams.winner ?? null,
     scheduledAt: posterParams.scheduledAt,
     shareUrl: posterParams.shareUrl,
   };
@@ -208,6 +211,7 @@ export function ShareChallengeModal({
   });
 
   const formattedSchedule = formatScheduledDateTime(posterParams.scheduledAt);
+  const isCompletedPoster = posterParams.state === 'completed';
 
   return (
     <ModalShell
@@ -216,9 +220,21 @@ export function ShareChallengeModal({
     >
       <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
         <div>
-          <div className="flex items-center gap-2 text-xs font-bold text-[#60B4FF]">
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>Shareable Challenge Graphic</span>
+          <div
+            className={`flex items-center gap-2 text-xs font-bold ${
+              isCompletedPoster ? 'text-amber-300' : 'text-[#60B4FF]'
+            }`}
+          >
+            {isCompletedPoster ? (
+              <Trophy className="h-3.5 w-3.5" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {isCompletedPoster
+                ? 'Championship Victory Graphic'
+                : 'Shareable Challenge Graphic'}
+            </span>
           </div>
           <h2
             id="share-challenge-modal-title"
@@ -228,7 +244,7 @@ export function ShareChallengeModal({
               ? 'Promote Open 1v1 Challenge'
               : posterParams.state === 'accepted'
                 ? 'Promote Accepted 1v1 Match'
-                : 'Share Completed 1v1 Match'}
+                : 'Share Winner Graphic'}
           </h2>
         </div>
         <button

@@ -103,6 +103,18 @@ function sanitizeDisplayName(raw: unknown): {
       error: 'Display name must be between 2 and 32 characters.',
     };
   }
+  const lower = trimmed.toLowerCase();
+  if (
+    lower === 'sui player' ||
+    lower === 'unknown player' ||
+    lower === 'player 1'
+  ) {
+    return {
+      valid: false,
+      value: null,
+      error: 'Please choose a personal display name rather than a generic placeholder.',
+    };
+  }
   return { valid: true, value: trimmed };
 }
 

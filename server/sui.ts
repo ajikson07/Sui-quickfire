@@ -30,6 +30,8 @@ import {
   getPlayerProfile,
   getPublicIdentitiesBySuiAddresses,
   getVerifiedRoundRecord,
+  hydratePlayerFromOnChainProfile,
+  isReservedGenericDisplayName,
   markGameOnChainConfirmed,
   persistVerifiedVerifierRound,
   updateGameOnChainStatus,
@@ -42,6 +44,11 @@ import {
   requireZkLogin,
   resolveOptionalZkLogin,
 } from './zklogin.ts';
+import {
+  SponsorError,
+  type SponsorServiceOptions,
+  createSponsorService,
+} from './suiSponsor.ts';
 import { deriveChallengeRoundId } from '../services/verifier/src/app.ts';
 import {
   computeQuestionIdsDigest,
@@ -111,6 +118,7 @@ export interface VerifiedRoundTxCheckResult {
 export interface SuiRouterOptions {
   verifierConfig?: VerifierConfig;
   graphqlUrl?: string;
+  sponsorOptions?: SponsorServiceOptions;
   verifyRoundTransaction?: (params: {
     txDigest: string;
     expectedPlayer: string;
@@ -208,20 +216,51 @@ interface ResolvedSuiIdentity {
   avatarPreset: AvatarPresetId;
 }
 
+function resolveCombinedAvatarPreset(
+  dbIdentity: PublicPlayerIdentity | undefined,
+  onChainPreset: AvatarPresetId | null | undefined,
+): AvatarPresetId {
+  if (dbIdentity?.customAvatarPreset === 'custom' && dbIdentity.avatarUrl) {
+    return 'custom';
+  }
+  if (
+    dbIdentity?.customAvatarPreset &&
+    dbIdentity.customAvatarPreset !== 'sui_droplet' &&
+    dbIdentity.customAvatarPreset !== 'custom' &&
+    (dbIdentity.customAvatarPreset !== 'discord' ||
+      Boolean(dbIdentity.discordAvatarUrl || dbIdentity.discordUsername))
+  ) {
+    return dbIdentity.customAvatarPreset;
+  }
+  if (
+    onChainPreset &&
+    onChainPreset !== 'sui_droplet' &&
+    onChainPreset !== 'custom' &&
+    (onChainPreset !== 'discord' ||
+      Boolean(dbIdentity?.discordAvatarUrl || dbIdentity?.discordUsername))
+  ) {
+    return onChainPreset;
+  }
+  return (
+    dbIdentity?.customAvatarPreset ??
+    (onChainPreset && onChainPreset !== 'custom' ? onChainPreset : 'sui_droplet')
+  );
+}
+
 function mergeSuiIdentity(
   address: string,
   dbIdentity?: PublicPlayerIdentity,
   onChainProfile?: OnChainPlayerProfile | null,
 ): ResolvedSuiIdentity {
   const shortFallback = `Sui ${formatShortSuiAddress(address)}`;
+  const rawOnChain = onChainProfile?.displayName?.trim() || '';
   const onChainName =
-    onChainProfile?.displayName?.trim() &&
-    onChainProfile.displayName.trim() !== 'Sui Player'
-      ? onChainProfile.displayName.trim()
-      : null;
+    rawOnChain && !isReservedGenericDisplayName(rawOnChain) ? rawOnChain : null;
 
   const dbName = dbIdentity?.effectiveDisplayName?.trim() || null;
-  const dbIsGenericShort = Boolean(dbName && dbName.startsWith('Sui 0x'));
+  const dbIsGenericShort = Boolean(
+    dbName && (dbName.startsWith('Sui 0x') || isReservedGenericDisplayName(dbName)),
+  );
   const displayName =
     dbName && !dbIsGenericShort
       ? dbName
@@ -229,10 +268,10 @@ function mergeSuiIdentity(
 
   const avatarUrl = dbIdentity?.avatarUrl ?? null;
   const discordAvatarUrl = dbIdentity?.discordAvatarUrl ?? null;
-  const avatarPreset =
-    dbIdentity?.customAvatarPreset ??
-    onChainProfile?.avatarPreset ??
-    'sui_droplet';
+  const avatarPreset = resolveCombinedAvatarPreset(
+    dbIdentity,
+    onChainProfile?.avatarPreset,
+  );
 
   return {
     displayName,
@@ -381,7 +420,7 @@ function parseProfileJson(
     profileId: normalizeSuiAddress(objectId),
     owner,
     displayName:
-      rawName && rawName !== 'Sui Player'
+      rawName && !isReservedGenericDisplayName(rawName)
         ? rawName
         : `Sui ${formatShortSuiAddress(owner)}`,
     avatarPreset: normalizeAvatarPreset(json.avatar_preset),
@@ -417,6 +456,11 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
     network: 'testnet',
   });
   const replayGuard = new EphemeralTokenReplayGuard();
+  const ownedProfileCache = new Map<
+    string,
+    { fetchedAtMs: number; profile: OnChainPlayerProfile | null }
+  >();
+  const PROFILE_CACHE_TTL_MS = 15_000;
   const discordHashSalt =
     process.env.DISCORD_LINK_HASH_SALT?.trim() || ephemeralDiscordHashSalt;
 
@@ -439,6 +483,18 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
     maxRequests: 90,
     keyPrefix: 'sui_read',
   });
+
+  const sponsorLimiter = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 25,
+    keyPrefix: 'sui_sponsor',
+    message: 'Too many gas sponsorship requests. Please wait a few seconds.',
+  });
+
+  const sponsorService = createSponsorService(
+    config.packageId,
+    options.sponsorOptions,
+  );
 
   async function fetchGameConfigOnChain(): Promise<{
     onChainVerifierPubkeyHex: string | null;
@@ -1323,6 +1379,7 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
           proverConfigured: zkStatus.proverConfigured,
           hasPersistentSaltSecret: zkStatus.hasPersistentSaltSecret,
         },
+        gasSponsorship: sponsorService.getStatus(),
       };
       res.json(payload);
     } catch (err) {
@@ -1393,11 +1450,27 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
         const onChainRawName =
           typeof item.display_name === 'string' ? item.display_name.trim() : '';
         const cleanOnChainName =
-          onChainRawName && onChainRawName !== 'Sui Player'
+          onChainRawName && !isReservedGenericDisplayName(onChainRawName)
             ? onChainRawName
             : null;
+        const onChainPreset = normalizeAvatarPreset(item.avatar_preset);
+
+        if (dbIdentity && (cleanOnChainName || onChainPreset !== 'sui_droplet')) {
+          try {
+            hydratePlayerFromOnChainProfile(playerAddr, {
+              displayName: cleanOnChainName,
+              avatarPreset: onChainPreset,
+            });
+          } catch {
+            // Best-effort DB hydration during read
+          }
+        }
+
         const dbName = dbIdentity?.effectiveDisplayName?.trim() || null;
-        const dbIsGenericShort = Boolean(dbName && dbName.startsWith('Sui 0x'));
+        const dbIsGenericShort = Boolean(
+          dbName &&
+            (dbName.startsWith('Sui 0x') || isReservedGenericDisplayName(dbName)),
+        );
         const resolvedDisplayName =
           dbName && !dbIsGenericShort
             ? dbName
@@ -1410,9 +1483,7 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
           rank: idx + 1,
           player: playerAddr,
           displayName: resolvedDisplayName,
-          avatarPreset:
-            dbIdentity?.customAvatarPreset ??
-            normalizeAvatarPreset(item.avatar_preset),
+          avatarPreset: resolveCombinedAvatarPreset(dbIdentity, onChainPreset),
           rawAvatarPreset: String(item.avatar_preset || 'sui_droplet'),
           avatarUrl: dbIdentity?.avatarUrl ?? null,
           discordAvatarUrl: dbIdentity?.discordAvatarUrl ?? null,
@@ -1485,6 +1556,20 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
 
     try {
       const profile = await fetchOwnedProfile(normalizedAddr);
+      ownedProfileCache.set(normalizedAddr.toLowerCase(), {
+        fetchedAtMs: Date.now(),
+        profile,
+      });
+      if (profile) {
+        try {
+          hydratePlayerFromOnChainProfile(normalizedAddr, {
+            displayName: profile.displayName,
+            avatarPreset: profile.avatarPreset,
+          });
+        } catch {
+          // Best-effort hydration if player row exists
+        }
+      }
       res.json({
         address: normalizedAddr,
         exists: Boolean(profile),
@@ -1574,10 +1659,43 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
       const uniqueParticipantAddrs = Array.from(new Set(participantAddresses));
       const dbIdentities = getPublicIdentitiesBySuiAddresses(uniqueParticipantAddrs);
       const identityMap = new Map<string, ResolvedSuiIdentity>();
-      for (const addr of uniqueParticipantAddrs) {
-        const dbId = dbIdentities.get(addr.toLowerCase());
-        identityMap.set(addr, mergeSuiIdentity(addr, dbId, null));
-      }
+      const nowCacheMs = Date.now();
+      await Promise.all(
+        uniqueParticipantAddrs.map(async (addr) => {
+          const lower = addr.toLowerCase();
+          const dbId = dbIdentities.get(lower);
+          const dbNeedsOnChainFallback =
+            !dbId ||
+            dbId.effectiveDisplayName.startsWith('Sui 0x') ||
+            isReservedGenericDisplayName(dbId.effectiveDisplayName) ||
+            dbId.customAvatarPreset === 'sui_droplet';
+
+          let onChainProfile: OnChainPlayerProfile | null = null;
+          if (dbNeedsOnChainFallback) {
+            const cached = ownedProfileCache.get(lower);
+            if (cached && nowCacheMs - cached.fetchedAtMs < PROFILE_CACHE_TTL_MS) {
+              onChainProfile = cached.profile;
+            } else {
+              onChainProfile = await fetchOwnedProfile(addr).catch(() => null);
+              ownedProfileCache.set(lower, {
+                fetchedAtMs: nowCacheMs,
+                profile: onChainProfile,
+              });
+              if (onChainProfile && dbId) {
+                try {
+                  hydratePlayerFromOnChainProfile(addr, {
+                    displayName: onChainProfile.displayName,
+                    avatarPreset: onChainProfile.avatarPreset,
+                  });
+                } catch {
+                  // Best-effort hydration
+                }
+              }
+            }
+          }
+          identityMap.set(addr, mergeSuiIdentity(addr, dbId, onChainProfile));
+        }),
+      );
 
       const parsed = validRaws.map(({ id, json }) =>
         parseChallengeJson(id, json, filterAddress, identityMap),
@@ -1713,6 +1831,92 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
           issuedAtMs: nowMs,
         },
       });
+    },
+  );
+
+  // ---------------------------------------------------------------------------
+  // Sui Testnet Sponsored Gas Endpoints (/api/sui/sponsor*)
+  // ---------------------------------------------------------------------------
+
+  router.post(
+    '/api/sui/sponsor',
+    sponsorLimiter,
+    requireZkLogin,
+    async (req: ZkLoginRequest, res: Response) => {
+      const zkSession = req.zkLogin!;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const transactionKindBytes =
+        typeof body.transactionKindBytes === 'string'
+          ? body.transactionKindBytes
+          : '';
+      const jwt = typeof body.jwt === 'string' ? body.jwt : undefined;
+
+      try {
+        const result = await sponsorService.sponsorTransaction({
+          transactionKindBytes,
+          senderAddress: zkSession.suiAddress,
+          jwt,
+        });
+        res.json(result);
+      } catch (err) {
+        if (err instanceof SponsorError) {
+          res.status(err.status).json({
+            error: err.code,
+            message: err.message,
+          });
+          return;
+        }
+        res.status(502).json({
+          error: 'SPONSOR_FAILED',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Unable to sponsor Sui Testnet transaction.',
+        });
+      }
+    },
+  );
+
+  router.post(
+    '/api/sui/sponsor/execute',
+    sponsorLimiter,
+    requireZkLogin,
+    async (req: ZkLoginRequest, res: Response) => {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const digest = typeof body.digest === 'string' ? body.digest.trim() : '';
+      const signature =
+        typeof body.signature === 'string' ? body.signature.trim() : '';
+
+      if (!digest || !signature) {
+        res.status(400).json({
+          error: 'INVALID_SPONSOR_EXECUTION_INPUT',
+          message: 'Expected digest and user signature.',
+        });
+        return;
+      }
+
+      try {
+        const executed = await sponsorService.executeEnokiSponsored({
+          digest,
+          signature,
+        });
+        res.json(executed);
+      } catch (err) {
+        if (err instanceof SponsorError) {
+          res.status(err.status).json({
+            error: err.code,
+            message: err.message,
+          });
+          return;
+        }
+        res.status(502).json({
+          error: 'SPONSOR_EXECUTE_FAILED',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Unable to execute sponsored Sui Testnet transaction.',
+        });
+      }
     },
   );
 

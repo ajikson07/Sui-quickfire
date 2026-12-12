@@ -30,6 +30,7 @@ import {
 } from './api/client';
 import { AboutScreen } from './components/AboutScreen';
 import { ChallengesScreen } from './components/ChallengesScreen';
+import { DiscordEntryGate } from './components/DiscordEntryGate';
 import { GameplayArena } from './components/GameplayArena';
 import { HistoryScreen } from './components/HistoryScreen';
 import { HomeScreen } from './components/HomeScreen';
@@ -88,6 +89,59 @@ const PENDING_CHALLENGE_STORAGE_KEY = 'sq_pending_challenge_id';
 const PENDING_INVITE_STORAGE_KEY = 'sq_pending_invite_code';
 const PENDING_ATTESTATIONS_STORAGE_KEY = 'sq_pending_challenge_attestations_v1';
 const PENDING_CHALLENGE_SUBMIT_KEY = 'sq_pending_challenge_submit_id';
+const DISCORD_ENTRY_STORAGE_KEY = 'sq_discord_entry_required';
+
+function detectDiscordEntryFromBrowser(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromParam = (
+      params.get('from') ??
+      params.get('source') ??
+      params.get('entry') ??
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    const discordParam = (
+      params.get('discord') ??
+      params.get('discord_required') ??
+      ''
+    )
+      .trim()
+      .toLowerCase();
+
+    let fromReferrer = false;
+    if (document.referrer) {
+      try {
+        const refHost = new URL(document.referrer).hostname.toLowerCase();
+        fromReferrer =
+          refHost === 'discord.com' ||
+          refHost.endsWith('.discord.com') ||
+          refHost === 'discordapp.com' ||
+          refHost.endsWith('.discordapp.com');
+      } catch {
+        fromReferrer = false;
+      }
+    }
+
+    const matchedNow =
+      fromParam === 'discord' ||
+      discordParam === 'required' ||
+      discordParam === '1' ||
+      discordParam === 'true' ||
+      fromReferrer;
+
+    if (matchedNow) {
+      window.sessionStorage.setItem(DISCORD_ENTRY_STORAGE_KEY, '1');
+      return true;
+    }
+
+    return window.sessionStorage.getItem(DISCORD_ENTRY_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 function loadStoredPendingAttestations(): Record<
   string,
@@ -174,7 +228,9 @@ function isAllowedPostMessageOrigin(origin: string): boolean {
     const parsed = new URL(origin);
     return (
       (parsed.protocol === 'https:' &&
-        (parsed.hostname.endsWith('.run.app') ||
+        (parsed.hostname === 'suiquickfire.xyz' ||
+          parsed.hostname === 'www.suiquickfire.xyz' ||
+          parsed.hostname.endsWith('.run.app') ||
           parsed.hostname.endsWith('.ai.studio') ||
           parsed.hostname === 'ai.studio')) ||
       parsed.hostname === 'localhost' ||
@@ -237,6 +293,12 @@ export default function App() {
   const [isStartingGame, setIsStartingGame] = useState(false);
   const [isConnectingDiscord, setIsConnectingDiscord] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [discordEntryRequired] = useState<boolean>(() =>
+    detectDiscordEntryFromBrowser(),
+  );
+  const [discordGateNotice, setDiscordGateNotice] = useState<string | null>(
+    null,
+  );
 
   // Google zkLogin & Sui Testnet State
   const [zkLogin, setZkLogin] = useState<ZkLoginSessionState>({
@@ -752,9 +814,34 @@ export default function App() {
     restorePendingChallengeDestination,
   ]);
 
+  const hasZkLoginSession = Boolean(zkLogin.authenticated && zkLogin.suiAddress);
+  const hasDiscordLinked = Boolean(player?.discordLinked && player?.discordUserId);
+  const isDiscordEntryBlocked =
+    discordEntryRequired && !(hasZkLoginSession && hasDiscordLinked);
+
+  const focusDiscordEntryGate = useCallback(() => {
+    setDiscordGateNotice(
+      'Because you arrived from Discord, connect both your zkLogin account and your Discord account above before playing or joining challenges.',
+    );
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  useEffect(() => {
+    if (!isDiscordEntryBlocked) {
+      setDiscordGateNotice(null);
+    }
+  }, [isDiscordEntryBlocked]);
+
   const handleConnectDiscord = useCallback(
     async (pendingChallengeId?: string) => {
+      if (!zkLogin.authenticated || !zkLogin.suiAddress) {
+        setAuthError('Sign in with zkLogin first before connecting Discord.');
+        setDiscordGateNotice('Complete Step 1 (zkLogin) before connecting Discord.');
+        return;
+      }
+
       setAuthError(null);
+      setDiscordGateNotice(null);
       setIsConnectingDiscord(true);
       clearPopupMonitor();
 
@@ -819,7 +906,13 @@ export default function App() {
         }
       }
     },
-    [clearPopupMonitor, selectedChallengeId, view],
+    [
+      clearPopupMonitor,
+      selectedChallengeId,
+      view,
+      zkLogin.authenticated,
+      zkLogin.suiAddress,
+    ],
   );
 
   const handleTriggerConnectDiscord = useCallback(() => {
@@ -1053,6 +1146,11 @@ export default function App() {
   }, []);
 
   const startNewRound = useCallback(async () => {
+    if (isDiscordEntryBlocked) {
+      focusDiscordEntryGate();
+      return;
+    }
+
     const seenIds = localSeenQuestionsRepository.getSeenIds();
     const startedIso = new Date().toISOString();
     setActiveChallengeId(null);
@@ -1142,12 +1240,29 @@ export default function App() {
     } finally {
       setIsStartingGame(false);
     }
-  }, [player, questionBankCount, zkLogin.authenticated, zkLogin.suiAddress]);
+  }, [
+    focusDiscordEntryGate,
+    isDiscordEntryBlocked,
+    player,
+    questionBankCount,
+    zkLogin.authenticated,
+    zkLogin.suiAddress,
+  ]);
 
   const handleStartChallengePlay = useCallback(
     async (challengeId: string) => {
+      if (isDiscordEntryBlocked) {
+        focusDiscordEntryGate();
+        return;
+      }
       if (!player) {
-        void handleConnectDiscord(challengeId);
+        try {
+          window.sessionStorage.setItem(PENDING_CHALLENGE_STORAGE_KEY, challengeId);
+          window.localStorage.setItem(PENDING_CHALLENGE_STORAGE_KEY, challengeId);
+        } catch {
+          // Ignore storage error
+        }
+        void handleConnectZkLogin();
         return;
       }
 
@@ -1178,11 +1293,15 @@ export default function App() {
         setIsStartingChallenge(false);
       }
     },
-    [handleConnectDiscord, player],
+    [focusDiscordEntryGate, handleConnectZkLogin, isDiscordEntryBlocked, player],
   );
 
   const handleStartOnChainChallengePlay = useCallback(
     async (challengeId: string) => {
+      if (isDiscordEntryBlocked) {
+        focusDiscordEntryGate();
+        return;
+      }
       if (!zkLogin.authenticated || !zkLogin.suiAddress) {
         try {
           window.sessionStorage.setItem(PENDING_CHALLENGE_STORAGE_KEY, challengeId);
@@ -1238,7 +1357,13 @@ export default function App() {
         setIsStartingChallenge(false);
       }
     },
-    [handleConnectZkLogin, zkLogin.authenticated, zkLogin.suiAddress],
+    [
+      focusDiscordEntryGate,
+      handleConnectZkLogin,
+      isDiscordEntryBlocked,
+      zkLogin.authenticated,
+      zkLogin.suiAddress,
+    ],
   );
 
   const ensureOnChainProfileId = useCallback(
@@ -2004,6 +2129,18 @@ export default function App() {
         onToggleMute={handleToggleMute}
       />
 
+      {isDiscordEntryBlocked && (
+        <DiscordEntryGate
+          zkLogin={zkLogin}
+          player={player}
+          isConnectingZkLogin={isConnectingZkLogin}
+          isConnectingDiscord={isConnectingDiscord}
+          notice={discordGateNotice ?? authError}
+          onConnectZkLogin={() => void handleConnectZkLogin()}
+          onConnectDiscord={handleTriggerConnectDiscord}
+        />
+      )}
+
       {view === 'HOME' && (
         <HomeScreen
           stats={guestStats}
@@ -2325,6 +2462,8 @@ export default function App() {
             isConnectingDiscord={isConnectingDiscord}
             isConnectingZkLogin={isConnectingZkLogin}
             isStartingChallenge={isStartingChallenge}
+            discordEntryBlocked={isDiscordEntryBlocked}
+            onRequireDiscordSetup={focusDiscordEntryGate}
             onConnectDiscord={(pendingId) =>
               void handleConnectDiscord(pendingId)
             }

@@ -20,7 +20,6 @@ import type {
   StoredGameSummary,
   ZkLoginSessionState,
 } from '../types/game';
-import { DiscordMark } from './DiscordMark';
 import { SuiLogo } from './SuiLogo';
 import {
   AlertBanner,
@@ -286,7 +285,7 @@ export function HistoryScreen({
           kickerText="GUEST MODE · LOCAL DEVICE RESULTS"
           kickerTone="amber"
           title="My Results"
-          description="Guest rounds are saved locally in this browser. Sign in with zkLogin or Discord to save results across sessions."
+          description="Guest rounds are saved locally in this browser. Sign in with zkLogin to save results across sessions."
           actions={
             guestHistory.length > 0 ? (
               !confirmClear ? (
@@ -341,23 +340,10 @@ export function HistoryScreen({
                 )}
                 <span>Continue with zkLogin</span>
               </button>
-              <button
-                type="button"
-                disabled={isConnectingDiscord}
-                onClick={onConnectDiscord}
-                className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#5865F2] px-4 text-xs font-bold text-white hover:brightness-110 transition-all whitespace-nowrap disabled:opacity-60"
-              >
-                {isConnectingDiscord ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <DiscordMark size={15} />
-                )}
-                <span>Connect Discord</span>
-              </button>
             </div>
           }
         >
-          Sign in with zkLogin or connect Discord to save new rounds to your profile and join the leaderboard. Guest rounds stay saved locally as guest results.
+          Sign in with zkLogin to save new rounds to your profile, record on Sui, and join the leaderboard. You can optionally connect Discord afterward.
         </AlertBanner>
 
         {/* Aggregate Guest Stats */}

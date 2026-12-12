@@ -267,7 +267,7 @@ export function TopBar({
                     </button>
                   )}
 
-                  {/* Discord Identity Row */}
+                  {/* Discord Identity Add-On */}
                   {player && player.discordLinked ? (
                     <div className="rounded-xl border border-white/[0.08] bg-[#040915] px-3 py-2.5 flex items-center justify-between gap-2">
                       <button
@@ -306,7 +306,7 @@ export function TopBar({
                         <LogOut className="h-3.5 w-3.5" />
                       </button>
                     </div>
-                  ) : (
+                  ) : zkLogin.authenticated && zkLogin.suiAddress ? (
                     <button
                       type="button"
                       disabled={isConnectingDiscord}
@@ -321,8 +321,12 @@ export function TopBar({
                       ) : (
                         <DiscordMark size={15} />
                       )}
-                      <span>Connect Discord</span>
+                      <span>Connect Discord (Optional)</span>
                     </button>
+                  ) : (
+                    <p className="px-1 text-[11px] leading-snug text-slate-400">
+                      Sign in with zkLogin first. You can optionally link Discord afterward.
+                    </p>
                   )}
 
                   <div className="border-t border-white/[0.08] pt-2 space-y-1">

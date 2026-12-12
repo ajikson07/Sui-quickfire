@@ -29,7 +29,6 @@ import {
   getShareAppUrl,
   renderResultCardPng,
 } from '../utils/share';
-import { DiscordMark } from './DiscordMark';
 import { PlayerAvatar } from './PlayerAvatar';
 import { ShareResultModal } from './ShareResultModal';
 import { SuiLogo } from './SuiLogo';
@@ -659,7 +658,7 @@ export function ResultsScreen({
                   </span>
                 </div>
                 <div className="mt-0.5 text-xs text-slate-400">
-                  Sign in with zkLogin for automatic on-chain recording and ranked 1v1 duels, or connect Discord to save your history.
+                  Sign in with zkLogin for automatic on-chain recording, ranked 1v1 duels, and optional Discord linking.
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -676,21 +675,6 @@ export function ResultsScreen({
                       <SuiLogo size={14} color="#4DA2FF" />
                     )}
                     <span>Sign in with zkLogin</span>
-                  </button>
-                )}
-                {!player && (
-                  <button
-                    type="button"
-                    disabled={isConnectingDiscord}
-                    onClick={onConnectDiscord}
-                    className="inline-flex h-10 cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#5865F2] px-3.5 text-xs font-bold text-white hover:brightness-110 transition-all whitespace-nowrap disabled:opacity-60"
-                  >
-                    {isConnectingDiscord ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <DiscordMark size={15} />
-                    )}
-                    <span>Connect Discord</span>
                   </button>
                 )}
               </div>

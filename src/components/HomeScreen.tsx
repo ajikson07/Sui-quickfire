@@ -21,7 +21,6 @@ import type {
   PlayerProfile,
   ZkLoginSessionState,
 } from '../types/game';
-import { DiscordMark } from './DiscordMark';
 import { PlayerAvatar } from './PlayerAvatar';
 import { SuiLogo } from './SuiLogo';
 import { AlertBanner, StatBar } from './ui/QuickfireUI';
@@ -181,9 +180,9 @@ export function HomeScreen({
                       {invitePreview.inviter.effectiveDisplayName} invited you to SUI QUICKFIRE
                     </div>
                     <div className="text-xs text-slate-400">
-                      {player
+                      {zkLogin.authenticated
                         ? 'Start a quickfire round or accept a 1v1 challenge below.'
-                        : 'Play as a guest right away, or sign in with zkLogin or Discord.'}
+                        : 'Play as a guest right away, or sign in with zkLogin.'}
                     </div>
                   </div>
                 </div>
@@ -254,30 +253,16 @@ export function HomeScreen({
                     <span>Continue with zkLogin</span>
                   </button>
                 )}
-
-                {!player && (
-                  <button
-                    type="button"
-                    disabled={isConnectingDiscord}
-                    onClick={onConnectDiscord}
-                    className="inline-flex h-14 cursor-pointer items-center justify-center gap-2.5 rounded-2xl border border-[#5865F2]/50 bg-[#5865F2]/16 px-5 text-sm font-bold text-[#C7D2FE] hover:bg-[#5865F2]/26 hover:text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5865F2]"
-                  >
-                    {isConnectingDiscord ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <DiscordMark size={18} />
-                    )}
-                    <span>Connect Discord</span>
-                  </button>
-                )}
               </div>
 
               <p className="text-xs text-slate-400 leading-relaxed">
                 {zkLogin.authenticated
-                  ? 'Signed in with zkLogin — verified rounds save and record on-chain automatically.'
+                  ? player?.discordLinked
+                    ? 'Signed in with zkLogin and Discord linked — verified rounds record on-chain automatically.'
+                    : 'Signed in with zkLogin — verified rounds save and record on-chain automatically. Discord linking is optional in Profile.'
                   : player
-                    ? 'Signed in — rounds save to your profile. Add zkLogin to record scores on-chain.'
-                    : 'Play immediately as a guest, or sign in with zkLogin to record scores on-chain.'}
+                    ? 'Sign in with zkLogin to unlock on-chain recording, ranked leaderboards, and 1v1 duels.'
+                    : 'Play immediately as a guest, or sign in with zkLogin to record scores on-chain and optionally connect Discord.'}
               </p>
             </div>
           </div>

@@ -55,6 +55,7 @@ import type {
 } from '../types/game';
 import {
   buildDiscordInviteMessage,
+  buildDiscordServerEntryUrl,
   buildInviteUrl,
   canNativeShareUrl,
   shareLinkNatively,
@@ -193,9 +194,9 @@ export function ProfileScreen({
     setDraftPreset(player.customAvatarPreset);
   }, [isEditing, player]);
 
-  const [inviteCopied, setInviteCopied] = useState<'link' | 'discord' | null>(
-    null,
-  );
+  const [inviteCopied, setInviteCopied] = useState<
+    'link' | 'discord' | 'discord_entry' | null
+  >(null);
   const [inviteShareNote, setInviteShareNote] = useState<string | null>(null);
 
   const [expandedGameId, setExpandedGameId] = useState<string | null>(null);
@@ -247,8 +248,11 @@ export function ProfileScreen({
   const personalInviteUrl = playerInvite
     ? buildInviteUrl(playerInvite.inviteCode)
     : null;
+  const discordServerEntryUrl = playerInvite
+    ? buildDiscordServerEntryUrl(playerInvite.inviteCode)
+    : null;
 
-  const markInviteCopied = (kind: 'link' | 'discord') => {
+  const markInviteCopied = (kind: 'link' | 'discord' | 'discord_entry') => {
     setInviteCopied(kind);
     window.setTimeout(() => {
       setInviteCopied((prev) => (prev === kind ? null : prev));
@@ -359,6 +363,22 @@ export function ProfileScreen({
       markInviteCopied('discord');
     } else {
       setInviteShareNote(`Copy Discord message manually:\n${post}`);
+    }
+  };
+
+  const handleCopyDiscordServerEntryUrl = async () => {
+    if (!discordServerEntryUrl) return;
+    setInviteShareNote(null);
+    const copied = await copyTextWithFallback(discordServerEntryUrl);
+    if (copied) {
+      markInviteCopied('discord_entry');
+      setInviteShareNote(
+        'Discord server entry link copied — members opening this link must connect both zkLogin and Discord.',
+      );
+    } else {
+      setInviteShareNote(
+        `Copy Discord server entry link manually: ${discordServerEntryUrl}`,
+      );
     }
   };
 
@@ -1263,7 +1283,7 @@ export function ProfileScreen({
           )}
         </SurfacePanel>
 
-        {player && !player.discordLinked && (
+        {zkLogin.authenticated && player && !player.discordLinked && (
           <SurfacePanel className="lg:col-span-5 space-y-4">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#8E9BFF]">
               <DiscordMark size={14} />
@@ -1373,6 +1393,26 @@ export function ProfileScreen({
                     </>
                   )}
                 </button>
+                {discordServerEntryUrl && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyDiscordServerEntryUrl()}
+                    title="Members opening this link from Discord must connect both zkLogin and Discord"
+                    className="inline-flex h-10 cursor-pointer items-center justify-center gap-2 rounded-xl border border-[#4DA2FF]/35 bg-[#081020] px-4 text-xs font-bold text-slate-200 hover:border-[#4DA2FF] whitespace-nowrap"
+                  >
+                    {inviteCopied === 'discord_entry' ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>Copied Server Link</span>
+                      </>
+                    ) : (
+                      <>
+                        <DiscordMark size={14} />
+                        <span>Discord Server Link</span>
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
 
               {inviteShareNote && (

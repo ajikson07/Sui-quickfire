@@ -20,7 +20,7 @@ export function getShareAppUrl(): string {
   if (typeof window !== 'undefined' && window.location?.origin) {
     return window.location.origin;
   }
-  return 'https://suiquickfire.app';
+  return 'https://suiquickfire.xyz';
 }
 
 export function buildInviteUrl(inviteCode: string): string {
@@ -29,6 +29,17 @@ export function buildInviteUrl(inviteCode: string): string {
 
 export function buildChallengeUrl(challengeId: string): string {
   return `${getShareAppUrl()}/?challenge=${encodeURIComponent(challengeId)}`;
+}
+
+export function buildDiscordServerEntryUrl(
+  inviteCode?: string | null,
+): string {
+  const params = new URLSearchParams();
+  if (inviteCode && inviteCode.trim().length > 0) {
+    params.set('invite', inviteCode.trim());
+  }
+  params.set('from', 'discord');
+  return `${getShareAppUrl()}/?${params.toString()}`;
 }
 
 /**

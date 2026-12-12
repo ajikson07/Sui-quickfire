@@ -1273,6 +1273,35 @@ async function main() {
       assert.equal(linkConflictAttempt.status, 409);
       assert.equal(linkConflictAttempt.data.error, 'ACCOUNT_LINK_CONFLICT');
 
+      // (d) Discord-only OAuth initiation and standalone exchange require zkLogin
+      const discordUrlNoZk = await apiJson<{ error: string }>(
+        gqlBaseUrl,
+        `/api/auth/discord/url?redirectOrigin=${encodeURIComponent(gqlBaseUrl)}`,
+      );
+      assert.equal(discordUrlNoZk.status, 401);
+      assert.equal(discordUrlNoZk.data.error, 'ZKLOGIN_REQUIRED');
+
+      const standaloneDiscord = upsertDiscordPlayer({
+        discordUserId: '700000000000000077',
+        username: 'standalone_discord_blocked',
+        globalName: 'Standalone Blocked',
+        avatarHash: null,
+      });
+      const standaloneCode = createOAuthExchangeCode(
+        createAuthSession(standaloneDiscord.id).token,
+      );
+      const standaloneExchange = await apiJson<{ error: string }>(
+        gqlBaseUrl,
+        '/api/auth/session/exchange',
+        {
+          method: 'POST',
+          origin: gqlBaseUrl,
+          body: { authCode: standaloneCode },
+        },
+      );
+      assert.equal(standaloneExchange.status, 401);
+      assert.equal(standaloneExchange.data.error, 'ZKLOGIN_REQUIRED');
+
       // Unified leaderboard must contain zero duplicate rows for Player 1
       const lbAfterLink = await apiJson<LeaderboardResponse>(
         gqlBaseUrl,

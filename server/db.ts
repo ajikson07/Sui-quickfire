@@ -290,6 +290,8 @@ function initSchema(db: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS oauth_states (
       state_hash TEXT PRIMARY KEY,
       redirect_uri TEXT NOT NULL,
+      zk_sui_address TEXT,
+      zk_sub_hash TEXT,
       created_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL
     );
@@ -596,6 +598,14 @@ function initSchema(db: DatabaseSync): void {
   const latestPlayerCols = getColumnNames(db, 'players');
   if (!latestPlayerCols.has('avatar_image_id')) {
     db.exec('ALTER TABLE players ADD COLUMN avatar_image_id TEXT;');
+  }
+
+  const oauthStateCols = getColumnNames(db, 'oauth_states');
+  if (!oauthStateCols.has('zk_sui_address')) {
+    db.exec('ALTER TABLE oauth_states ADD COLUMN zk_sui_address TEXT;');
+  }
+  if (!oauthStateCols.has('zk_sub_hash')) {
+    db.exec('ALTER TABLE oauth_states ADD COLUMN zk_sub_hash TEXT;');
   }
 }
 
@@ -1802,36 +1812,61 @@ export function getPublicIdentitiesBySuiAddresses(
   return result;
 }
 
-export function createOAuthState(redirectUri: string): string {
+export function createOAuthState(
+  redirectUri: string,
+  zkContext?: { suiAddress: string; subHash: string } | null,
+): string {
   const db = getDb();
   const now = Date.now();
   db.prepare('DELETE FROM oauth_states WHERE expires_at <= ?').run(now);
 
   const state = crypto.randomBytes(24).toString('base64url');
   db.prepare(
-    `INSERT INTO oauth_states (state_hash, redirect_uri, created_at, expires_at)
-     VALUES (?, ?, ?, ?)`,
-  ).run(sha256(state), redirectUri, now, now + OAUTH_STATE_TTL_MS);
+    `INSERT INTO oauth_states (state_hash, redirect_uri, zk_sui_address, zk_sub_hash, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(
+    sha256(state),
+    redirectUri,
+    zkContext?.suiAddress ? zkContext.suiAddress.trim().toLowerCase() : null,
+    zkContext?.subHash ? zkContext.subHash.trim() : null,
+    now,
+    now + OAUTH_STATE_TTL_MS,
+  );
 
   return state;
 }
 
-export function consumeOAuthState(state: string): { redirectUri: string } | null {
+export function consumeOAuthState(state: string): {
+  redirectUri: string;
+  zkSuiAddress: string | null;
+  zkSubHash: string | null;
+} | null {
   const db = getDb();
   const now = Date.now();
   const stateHash = sha256(state);
   const row = db
     .prepare(
-      'SELECT redirect_uri, expires_at FROM oauth_states WHERE state_hash = ?',
+      'SELECT redirect_uri, zk_sui_address, zk_sub_hash, expires_at FROM oauth_states WHERE state_hash = ?',
     )
-    .get(stateHash) as { redirect_uri: string; expires_at: number } | undefined;
+    .get(stateHash) as
+    | {
+        redirect_uri: string;
+        zk_sui_address: string | null;
+        zk_sub_hash: string | null;
+        expires_at: number;
+      }
+    | undefined;
 
   db.prepare('DELETE FROM oauth_states WHERE state_hash = ?').run(stateHash);
 
   if (!row || row.expires_at <= now) {
     return null;
   }
-  return { redirectUri: row.redirect_uri };
+  return {
+    redirectUri: row.redirect_uri,
+    zkSuiAddress: row.zk_sui_address ?? null,
+    zkSubHash: row.zk_sub_hash ?? null,
+  };
 }
 
 export function createAuthSession(playerId: string): {

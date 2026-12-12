@@ -87,6 +87,8 @@ interface ChallengesScreenProps {
   isConnectingDiscord: boolean;
   isConnectingZkLogin: boolean;
   isStartingChallenge: boolean;
+  discordEntryBlocked?: boolean;
+  onRequireDiscordSetup?: () => void;
   onConnectDiscord: (pendingChallengeId?: string) => void;
   onConnectZkLogin: () => void;
   onRefreshOnChainProfile: () => Promise<OnChainPlayerProfile | null>;
@@ -143,10 +145,12 @@ export function ChallengesScreen({
   selectedChallengeId,
   refreshTrigger = 0,
   pendingOnChainAttestations,
-  isConnectingDiscord,
+  isConnectingDiscord: _isConnectingDiscord,
   isConnectingZkLogin,
   isStartingChallenge,
-  onConnectDiscord,
+  discordEntryBlocked = false,
+  onRequireDiscordSetup,
+  onConnectDiscord: _onConnectDiscord,
   onConnectZkLogin,
   onRefreshOnChainProfile,
   onSubmitChallengeAttestation,
@@ -522,6 +526,10 @@ export function ChallengesScreen({
 
   // Friend Off-Chain Handlers
   const handleCreateChallenge = async () => {
+    if (discordEntryBlocked) {
+      onRequireDiscordSetup?.();
+      return;
+    }
     setError(null);
     let scheduledAt: string | null = null;
     if (friendScheduleInput.trim()) {
@@ -553,6 +561,10 @@ export function ChallengesScreen({
   };
 
   const handleAccept = async (challengeId: string) => {
+    if (discordEntryBlocked) {
+      onRequireDiscordSetup?.();
+      return;
+    }
     setError(null);
     setIsAccepting(true);
     try {
@@ -629,6 +641,10 @@ export function ChallengesScreen({
   ]);
 
   const handleCreateOnChainChallenge = async () => {
+    if (discordEntryBlocked) {
+      onRequireDiscordSetup?.();
+      return;
+    }
     if (!zkLogin.authenticated || !zkLogin.suiAddress) {
       onConnectZkLogin();
       return;
@@ -681,6 +697,10 @@ export function ChallengesScreen({
   };
 
   const handleAcceptOnChain = async (challengeId: string) => {
+    if (discordEntryBlocked) {
+      onRequireDiscordSetup?.();
+      return;
+    }
     if (!zkLogin.authenticated || !zkLogin.suiAddress) {
       onConnectZkLogin();
       return;
@@ -1433,7 +1453,7 @@ export function ChallengesScreen({
             </div>
 
             {detail.requiresAuth && (
-              <div className="rounded-2xl border border-[#5865F2]/40 bg-[#5865F2]/10 p-5 sm:p-6 space-y-4">
+              <div className="rounded-2xl border border-[#4DA2FF]/35 bg-[#4DA2FF]/10 p-5 sm:p-6 space-y-4">
                 <div className="flex items-center gap-3">
                   <PlayerAvatar
                     displayName={detail.creator.effectiveDisplayName}
@@ -1447,7 +1467,7 @@ export function ChallengesScreen({
                       {detail.creator.effectiveDisplayName} challenged you
                     </div>
                     <div className="text-xs text-slate-300">
-                      Sign in with zkLogin or Discord to accept this challenge and play the exact same 10 questions.
+                      Sign in with zkLogin to accept this challenge and play the exact same 10 questions.
                     </div>
                   </div>
                 </div>
@@ -1464,19 +1484,6 @@ export function ChallengesScreen({
                       <SuiLogo size={14} color="#030712" />
                     )}
                     <span>Continue with zkLogin</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isConnectingDiscord}
-                    onClick={() => onConnectDiscord(detail.id)}
-                    className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl bg-[#5865F2] px-5 text-xs font-bold text-white hover:brightness-110 disabled:opacity-60 whitespace-nowrap"
-                  >
-                    {isConnectingDiscord ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <DiscordMark size={16} />
-                    )}
-                    <span>Connect Discord</span>
                   </button>
                   <button
                     type="button"
@@ -2060,34 +2067,19 @@ export function ChallengesScreen({
                 <span>CREATE FRIEND CHALLENGE</span>
               </button>
             ) : (
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={isConnectingZkLogin}
-                  onClick={onConnectZkLogin}
-                  className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#4DA2FF] to-[#38BDF8] px-4 text-xs font-extrabold text-[#030712] hover:brightness-110 disabled:opacity-60 whitespace-nowrap"
-                >
-                  {isConnectingZkLogin ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <SuiLogo size={14} color="#030712" />
-                  )}
-                  <span>Continue with zkLogin</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isConnectingDiscord}
-                  onClick={() => onConnectDiscord()}
-                  className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#5865F2] px-4 text-xs font-bold text-white hover:brightness-110 disabled:opacity-60 whitespace-nowrap"
-                >
-                  {isConnectingDiscord ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <DiscordMark size={15} />
-                  )}
-                  <span>Connect Discord</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={isConnectingZkLogin}
+                onClick={onConnectZkLogin}
+                className="inline-flex min-h-[48px] shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#4DA2FF] to-[#38BDF8] px-5 text-sm font-extrabold text-[#030712] shadow-[0_8px_24px_rgba(77,162,255,0.28)] hover:brightness-110 disabled:opacity-60 whitespace-nowrap"
+              >
+                {isConnectingZkLogin ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <SuiLogo size={15} color="#030712" />
+                )}
+                <span>Sign in with zkLogin</span>
+              </button>
             )
           }
         />
@@ -2332,7 +2324,7 @@ export function ChallengesScreen({
               <EmptyState
                 icon={<Swords className="h-6 w-6" />}
                 title="Sign in to create or accept 1v1 Friend Challenges"
-                description="Sign in with zkLogin or Discord to generate challenge links, accept friend invites, create shareable posters, and compare verified answers."
+                description="Sign in with zkLogin to generate challenge links, accept friend invites, create shareable posters, and compare verified answers."
                 action={
                   <button
                     type="button"

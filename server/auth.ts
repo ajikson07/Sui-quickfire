@@ -13,6 +13,7 @@ import {
   reconcileDiscordExchangeWithZkLogin,
   unlinkDiscordFromPlayer,
   upsertDiscordPlayer,
+  upsertZkLoginPlayer,
 } from './db.ts';
 import { createRateLimiter } from './rateLimit.ts';
 import { resolveOptionalZkLogin } from './zklogin.ts';
@@ -161,6 +162,8 @@ function normalizeAllowedOrigin(
     if (
       configuredOrigins.has(parsed.origin) ||
       explicitOrigins.has(parsed.origin) ||
+      parsed.hostname === 'suiquickfire.xyz' ||
+      parsed.hostname === 'www.suiquickfire.xyz' ||
       parsed.hostname === 'ai.studio' ||
       parsed.hostname.endsWith('.ai.studio') ||
       parsed.hostname.endsWith('.run.app')
@@ -451,7 +454,7 @@ function renderCallbackHtml(
       (function () {
         var data = ${serialized};
         if (window.opener && typeof window.opener.postMessage === 'function') {
-          window.opener.postMessage(data, '*');
+          window.opener.postMessage(data, window.location.origin);
           window.close();
           return;
         }
@@ -495,6 +498,15 @@ export function createAuthRouter(): Router {
   });
 
   router.get('/api/auth/discord/url', authRateLimiter, (req, res) => {
+    const zkSession = resolveOptionalZkLogin(req);
+    if (!zkSession) {
+      res.status(401).json({
+        error: 'ZKLOGIN_REQUIRED',
+        message: 'Sign in with zkLogin first before connecting Discord.',
+      });
+      return;
+    }
+
     const config = getDiscordConfigStatus();
     if (!config.configured) {
       res.status(503).json({
@@ -521,7 +533,10 @@ export function createAuthRouter(): Router {
       return;
     }
 
-    const state = createOAuthState(redirectUri);
+    const state = createOAuthState(redirectUri, {
+      suiAddress: zkSession.suiAddress,
+      subHash: zkSession.subHash,
+    });
     const params = new URLSearchParams({
       client_id: sanitizeEnvValue(process.env.DISCORD_CLIENT_ID),
       redirect_uri: redirectUri,
@@ -658,12 +673,31 @@ export function createAuthRouter(): Router {
         return;
       }
 
-      const player = upsertDiscordPlayer({
-        discordUserId: discordUser.id,
-        username: discordUser.username,
-        globalName: discordUser.global_name ?? null,
-        avatarHash: discordUser.avatar ?? null,
+      if (!consumedState.zkSuiAddress || !consumedState.zkSubHash) {
+        res.status(401).send(
+          renderCallbackHtml({
+            type: 'DISCORD_OAUTH_ERROR',
+            errorCode: 'ZKLOGIN_REQUIRED',
+            message: 'Sign in with zkLogin first before connecting Discord.',
+          }),
+        );
+        return;
+      }
+
+      const zkPlayer = upsertZkLoginPlayer({
+        suiAddress: consumedState.zkSuiAddress,
+        subHash: consumedState.zkSubHash,
       });
+
+      const player = upsertDiscordPlayer(
+        {
+          discordUserId: discordUser.id,
+          username: discordUser.username,
+          globalName: discordUser.global_name ?? null,
+          avatarHash: discordUser.avatar ?? null,
+        },
+        { currentPlayerId: zkPlayer.id },
+      );
 
       const session = createAuthSession(player.id);
       const authCode = createOAuthExchangeCode(session.token);
@@ -675,7 +709,17 @@ export function createAuthRouter(): Router {
           authCode,
         }),
       );
-    } catch {
+    } catch (err) {
+      if (err instanceof AccountLinkConflictError) {
+        res.status(409).send(
+          renderCallbackHtml({
+            type: 'DISCORD_OAUTH_ERROR',
+            errorCode: err.code,
+            message: err.message,
+          }),
+        );
+        return;
+      }
       res.status(500).send(
         renderCallbackHtml({
           type: 'DISCORD_OAUTH_ERROR',
@@ -718,6 +762,15 @@ export function createAuthRouter(): Router {
     }
 
     const zkSession = resolveOptionalZkLogin(req);
+    if (!zkSession && !player.zkLoginLinked) {
+      deleteAuthSession(sessionToken);
+      res.status(401).json({
+        error: 'ZKLOGIN_REQUIRED',
+        message: 'Sign in with zkLogin first before connecting Discord.',
+      });
+      return;
+    }
+
     if (zkSession) {
       try {
         player = reconcileDiscordExchangeWithZkLogin({

@@ -24,7 +24,6 @@ import type {
   PlayerProfile,
   ZkLoginSessionState,
 } from '../types/game';
-import { DiscordMark } from './DiscordMark';
 import { PlayerAvatar } from './PlayerAvatar';
 import { SuiLogo } from './SuiLogo';
 import {
@@ -839,41 +838,26 @@ export function LeaderboardScreen({
             {!player ? (
               <EmptyState
                 icon={<UserCheck className="h-6 w-6 text-[#4DA2FF]" />}
-                title="Sign in to view your Unified Leaderboard rank"
+                title="Sign in with zkLogin to view your rank"
                 description={`You are currently playing in Guest Mode${
                   guestStats.gamesPlayed > 0
                     ? ` (${guestStats.gamesPlayed} local ${guestStats.gamesPlayed === 1 ? 'round' : 'rounds'}, best ${guestStats.personalBest} / 1,000).`
                     : '.'
                 } Guest scores stay local on this device.`}
                 action={
-                  <>
-                    <button
-                      type="button"
-                      disabled={isConnectingZkLogin}
-                      onClick={onConnectZkLogin}
-                      className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-xl bg-gradient-to-r from-[#4DA2FF] to-[#22D3EE] px-5 text-xs font-extrabold text-[#030712] hover:brightness-110 disabled:opacity-60"
-                    >
-                      {isConnectingZkLogin ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <SuiLogo size={15} color="#030712" />
-                      )}
-                      <span>Continue with zkLogin</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isConnectingDiscord}
-                      onClick={onConnectDiscord}
-                      className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-xl bg-[#5865F2] px-5 text-xs font-bold text-white hover:brightness-110 disabled:opacity-60"
-                    >
-                      {isConnectingDiscord ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <DiscordMark size={16} />
-                      )}
-                      <span>Connect Discord</span>
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    disabled={isConnectingZkLogin}
+                    onClick={onConnectZkLogin}
+                    className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-xl bg-gradient-to-r from-[#4DA2FF] to-[#22D3EE] px-5 text-xs font-extrabold text-[#030712] hover:brightness-110 disabled:opacity-60"
+                  >
+                    {isConnectingZkLogin ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <SuiLogo size={15} color="#030712" />
+                    )}
+                    <span>Continue with zkLogin</span>
+                  </button>
                 }
               />
             ) : (
@@ -1028,7 +1012,7 @@ export function LeaderboardScreen({
                 ? 'No verified scores recorded this week yet'
                 : 'No ranked players yet'
             }
-            description="Sign in with zkLogin or Discord and complete a round to enter the leaderboard."
+            description="Sign in with zkLogin and complete a round to enter the leaderboard."
           />
         )}
 

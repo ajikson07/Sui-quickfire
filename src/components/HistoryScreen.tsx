@@ -8,7 +8,6 @@ import {
   History,
   Loader2,
   RotateCcw,
-  ShieldCheck,
   Trash2,
   UserCheck,
 } from 'lucide-react';
@@ -96,7 +95,6 @@ export function HistoryScreen({
             kickerText={`${identityLabel} · ${player.effectiveDisplayName}`}
             kickerTone="emerald"
             title="My Results"
-            description="Your saved rounds and on-chain recording status."
             actions={
               <button
                 type="button"
@@ -176,18 +174,6 @@ export function HistoryScreen({
                         </span>
                         <span className="text-xs font-semibold text-[#60B4FF]">
                           {entry.performanceLabel}
-                        </span>
-                        <span
-                          className={`inline-flex items-center gap-1 text-xs font-medium ${
-                            entry.verificationStatus === 'verified_server'
-                              ? 'text-emerald-400'
-                              : 'text-amber-400'
-                          }`}
-                        >
-                          <ShieldCheck className="h-3.5 w-3.5" />
-                          {entry.verificationStatus === 'verified_server'
-                            ? 'Server Verified'
-                            : 'Migrated Guest'}
                         </span>
 
                         {entry.onChainStatus === 'confirmed' && (
@@ -285,7 +271,6 @@ export function HistoryScreen({
           kickerText="GUEST MODE · LOCAL DEVICE RESULTS"
           kickerTone="amber"
           title="My Results"
-          description="Guest rounds are saved locally in this browser. Sign in with zkLogin to save results across sessions."
           actions={
             guestHistory.length > 0 ? (
               !confirmClear ? (

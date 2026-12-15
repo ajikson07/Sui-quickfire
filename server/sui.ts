@@ -24,7 +24,11 @@ import {
   requireAuth,
 } from './auth.ts';
 import {
+  type OnChainChallengeScheduleRecord,
+  SCHEDULED_CHALLENGE_GRACE_WINDOW_MS,
   formatShortSuiAddress,
+  getOnChainChallengeSchedule,
+  getOnChainChallengeSchedulesByIds,
   getPlayerBySessionToken,
   getPlayerGameDetail,
   getPlayerProfile,
@@ -35,6 +39,7 @@ import {
   markGameOnChainConfirmed,
   persistVerifiedVerifierRound,
   updateGameOnChainStatus,
+  upsertOnChainChallengeSchedule,
   upsertZkLoginPlayer,
 } from './db.ts';
 import { createRateLimiter } from './rateLimit.ts';
@@ -287,6 +292,7 @@ function parseChallengeJson(
   viewerAddress: string | null,
   identityMap: Map<string, ResolvedSuiIdentity>,
   nowMs: number = Date.now(),
+  schedule: OnChainChallengeScheduleRecord | null = null,
 ): OnChainChallengeDetail {
   const creator = normalizeSuiAddress(String(json.creator));
   const targetOpponent =
@@ -322,6 +328,21 @@ function parseChallengeJson(
     else if (rawWinner === 3) winner = 'tie';
   }
 
+  const scheduledAtMs = schedule ? schedule.scheduledAtMs : null;
+  const windowEndsAtMs = schedule ? schedule.windowEndsAtMs : null;
+  const isBeforeSchedule = Boolean(scheduledAtMs && nowMs < scheduledAtMs);
+  const isAfterScheduleWindow = Boolean(
+    windowEndsAtMs && nowMs >= windowEndsAtMs,
+  );
+  const scheduledForfeitWinner: 'creator' | 'opponent' | null =
+    status === 'accepted' &&
+    isAfterScheduleWindow &&
+    Boolean(creatorResult) !== Boolean(opponentResult)
+      ? creatorResult
+        ? 'creator'
+        : 'opponent'
+      : null;
+
   const normalizedViewer = viewerAddress ? normalizeSuiAddress(viewerAddress) : null;
   let viewerRole: OnChainChallengeDetail['viewerRole'] = 'spectator';
   if (normalizedViewer) {
@@ -340,6 +361,7 @@ function parseChallengeJson(
   const canAccept =
     Boolean(normalizedViewer) &&
     status === 'pending' &&
+    !isAfterScheduleWindow &&
     normalizedViewer !== creator &&
     opponent === null &&
     (!targetOpponent || targetOpponent === normalizedViewer);
@@ -352,6 +374,8 @@ function parseChallengeJson(
   const canPlay =
     Boolean(normalizedViewer) &&
     (status === 'pending' || status === 'accepted') &&
+    !isBeforeSchedule &&
+    !isAfterScheduleWindow &&
     ((normalizedViewer === creator && !creatorResult) ||
       (normalizedViewer === opponent && !opponentResult));
 
@@ -391,6 +415,9 @@ function parseChallengeJson(
     acceptedAtMs: json.accepted_at_ms ? toNumber(json.accepted_at_ms) : null,
     declinedAtMs: json.declined_at_ms ? toNumber(json.declined_at_ms) : null,
     completedAtMs: json.completed_at_ms ? toNumber(json.completed_at_ms) : null,
+    scheduledAtMs,
+    windowEndsAtMs,
+    scheduledForfeitWinner,
     creatorResult,
     opponentResult,
     winner,
@@ -591,7 +618,7 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
       }
     }`;
 
-    let lastReason = 'Transaction not yet indexed on Sui Testnet.';
+    let lastReason = 'Transaction not yet indexed on Sui.';
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (attempt > 0) {
         await new Promise((resolve) => setTimeout(resolve, 900 * attempt));
@@ -621,14 +648,14 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
 
       const tx = res.data?.transaction;
       if (!tx || !tx.effects) {
-        lastReason = 'Transaction digest was not found on Sui Testnet.';
+        lastReason = 'Transaction digest was not found on Sui.';
         continue;
       }
 
       if (tx.effects.status !== 'SUCCESS') {
         return {
           verified: false,
-          reason: `Sui Testnet transaction did not succeed (status: ${tx.effects.status || 'UNKNOWN'}).`,
+          reason: `Sui transaction did not succeed (status: ${tx.effects.status || 'UNKNOWN'}).`,
         };
       }
 
@@ -735,7 +762,15 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
       }),
     );
 
-    return parseChallengeJson(normalizedId, raw, viewerAddress, identityMap);
+    const schedule = getOnChainChallengeSchedule(normalizedId);
+    return parseChallengeJson(
+      normalizedId,
+      raw,
+      viewerAddress,
+      identityMap,
+      Date.now(),
+      schedule,
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -868,8 +903,8 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
             error: 'SUI_TESTNET_UNAVAILABLE',
             message:
               err instanceof Error
-                ? `Unable to verify challenge on Sui Testnet: ${err.message}`
-                : 'Unable to verify challenge on Sui Testnet.',
+                ? `Unable to verify challenge on Sui: ${err.message}`
+                : 'Unable to verify challenge on Sui.',
           });
           return;
         }
@@ -877,7 +912,7 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
         if (!liveChallenge) {
           res.status(404).json({
             error: 'CHALLENGE_NOT_FOUND',
-            message: 'On-chain challenge object was not found on Sui Testnet.',
+            message: 'On-chain challenge object was not found on Sui.',
           });
           return;
         }
@@ -908,6 +943,28 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
           res.status(409).json({
             error: 'ALREADY_SUBMITTED',
             message: 'You have already submitted an on-chain score for this challenge.',
+          });
+          return;
+        }
+
+        const nowScheduleMs = Date.now();
+        if (
+          liveChallenge.scheduledAtMs &&
+          nowScheduleMs < liveChallenge.scheduledAtMs
+        ) {
+          res.status(409).json({
+            error: 'CHALLENGE_NOT_STARTED_YET',
+            message: `This scheduled duel opens at ${new Date(liveChallenge.scheduledAtMs).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}.`,
+          });
+          return;
+        }
+        if (
+          liveChallenge.windowEndsAtMs &&
+          nowScheduleMs >= liveChallenge.windowEndsAtMs
+        ) {
+          res.status(410).json({
+            error: 'CHALLENGE_WINDOW_CLOSED',
+            message: 'The 1-hour scheduled match window has closed.',
           });
           return;
         }
@@ -1126,7 +1183,7 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
       if (record.onChainStatus === 'confirmed') {
         res.status(409).json({
           error: 'ROUND_ALREADY_CONFIRMED',
-          message: 'This round is already confirmed on Sui Testnet.',
+          message: 'This round is already confirmed on Sui.',
           txDigest: record.onChainTxDigest,
         });
         return;
@@ -1304,8 +1361,8 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
           error: 'SUI_TESTNET_UNAVAILABLE',
           message:
             err instanceof Error
-              ? `Unable to verify transaction on Sui Testnet: ${err.message}`
-              : 'Unable to verify transaction on Sui Testnet.',
+              ? `Unable to verify transaction on Sui: ${err.message}`
+              : 'Unable to verify transaction on Sui.',
         });
         return;
       }
@@ -1321,7 +1378,7 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
           error: 'TX_VERIFICATION_FAILED',
           message:
             check.reason ||
-            'The Sui Testnet transaction did not emit a matching confirmed RoundCompletedEvent.',
+            'The Sui transaction did not emit a matching confirmed RoundCompletedEvent.',
         });
         return;
       }
@@ -1387,8 +1444,8 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
         error: 'SUI_TESTNET_UNAVAILABLE',
         message:
           err instanceof Error
-            ? `Failed to read Sui Testnet state: ${err.message}`
-            : 'Failed to read Sui Testnet state.',
+            ? `Failed to read Sui state: ${err.message}`
+            : 'Failed to read Sui state.',
       });
     }
   });
@@ -1417,7 +1474,7 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
       if (!json) {
         res.status(404).json({
           error: 'LEADERBOARD_NOT_FOUND',
-          message: 'LeaderboardRegistry object not found on Sui Testnet.',
+          message: 'LeaderboardRegistry object not found on Sui.',
         });
         return;
       }
@@ -1697,8 +1754,18 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
         }),
       );
 
+      const scheduleById = getOnChainChallengeSchedulesByIds(
+        validRaws.map((r) => r.id),
+      );
       const parsed = validRaws.map(({ id, json }) =>
-        parseChallengeJson(id, json, filterAddress, identityMap),
+        parseChallengeJson(
+          id,
+          json,
+          filterAddress,
+          identityMap,
+          Date.now(),
+          scheduleById.get(id.trim().toLowerCase()) ?? null,
+        ),
       );
 
       const visible = filterAddress
@@ -1745,7 +1812,7 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
       if (!challenge) {
         res.status(404).json({
           error: 'CHALLENGE_NOT_FOUND',
-          message: 'On-chain challenge was not found on Sui Testnet.',
+          message: 'On-chain challenge was not found on Sui.',
         });
         return;
       }
@@ -1774,6 +1841,109 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
         bankVersion: VERIFIER_BANK_VERSION,
         questionIdsDigestHex,
       });
+    },
+  );
+
+  router.post(
+    '/api/sui/challenges/:challengeId/schedule',
+    verifyLimiter,
+    requireZkLogin,
+    async (req: ZkLoginRequest, res: Response) => {
+      const zkSession = req.zkLogin!;
+      let challengeId: string;
+      try {
+        challengeId = normalizeSuiAddress(req.params.challengeId);
+      } catch {
+        res.status(400).json({
+          error: 'INVALID_CHALLENGE_ID',
+          message: 'Invalid Sui challenge object ID.',
+        });
+        return;
+      }
+
+      const rawScheduledAt = req.body?.scheduledAt;
+      if (typeof rawScheduledAt !== 'string' || !rawScheduledAt.trim()) {
+        res.status(400).json({
+          error: 'INVALID_SCHEDULE',
+          message: 'scheduledAt ISO timestamp is required.',
+        });
+        return;
+      }
+      const scheduledAtMs = Date.parse(rawScheduledAt);
+      const nowMs = Date.now();
+      if (!Number.isFinite(scheduledAtMs)) {
+        res.status(400).json({
+          error: 'INVALID_SCHEDULE',
+          message: 'Invalid scheduled match date/time.',
+        });
+        return;
+      }
+      if (scheduledAtMs < nowMs - 1000 * 60 * 5) {
+        res.status(400).json({
+          error: 'INVALID_SCHEDULE',
+          message: 'Scheduled match time cannot be in the past.',
+        });
+        return;
+      }
+      if (scheduledAtMs > nowMs + 1000 * 60 * 60 * 24 * 14) {
+        res.status(400).json({
+          error: 'INVALID_SCHEDULE',
+          message: 'Scheduled match time must be within the next 14 days.',
+        });
+        return;
+      }
+
+      let liveChallenge: OnChainChallengeDetail | null = null;
+      try {
+        liveChallenge = await fetchLiveChallenge(challengeId, zkSession.suiAddress);
+      } catch (err) {
+        res.status(502).json({
+          error: 'SUI_TESTNET_UNAVAILABLE',
+          message:
+            err instanceof Error
+              ? `Unable to verify challenge on Sui: ${err.message}`
+              : 'Unable to verify challenge on Sui.',
+        });
+        return;
+      }
+
+      if (!liveChallenge) {
+        res.status(404).json({
+          error: 'CHALLENGE_NOT_FOUND',
+          message: 'On-chain challenge was not found on Sui.',
+        });
+        return;
+      }
+      if (liveChallenge.creator !== zkSession.suiAddress) {
+        res.status(403).json({
+          error: 'FORBIDDEN',
+          message: 'Only the duel creator can set the scheduled match time.',
+        });
+        return;
+      }
+      if (
+        (liveChallenge.status !== 'pending' &&
+          liveChallenge.status !== 'accepted') ||
+        liveChallenge.creatorResult ||
+        liveChallenge.opponentResult
+      ) {
+        res.status(409).json({
+          error: 'SCHEDULE_LOCKED',
+          message:
+            'Schedule can only be set before either player submits a score.',
+        });
+        return;
+      }
+
+      upsertOnChainChallengeSchedule({
+        challengeId,
+        creatorAddress: zkSession.suiAddress,
+        scheduledAtMs,
+        windowEndsAtMs: scheduledAtMs + SCHEDULED_CHALLENGE_GRACE_WINDOW_MS,
+      });
+
+      const updated = await fetchLiveChallenge(challengeId, zkSession.suiAddress);
+      res.json({ challenge: updated ?? liveChallenge });
     },
   );
 
@@ -1871,7 +2041,7 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
           message:
             err instanceof Error
               ? err.message
-              : 'Unable to sponsor Sui Testnet transaction.',
+              : 'Unable to sponsor Sui transaction.',
         });
       }
     },
@@ -1914,7 +2084,7 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
           message:
             err instanceof Error
               ? err.message
-              : 'Unable to execute sponsored Sui Testnet transaction.',
+              : 'Unable to execute sponsored Sui transaction.',
         });
       }
     },

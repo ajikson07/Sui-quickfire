@@ -34,16 +34,11 @@ import {
   uploadPlayerAvatar,
 } from '../api/client';
 import {
-  getSuiTestnetAccountUrl,
-  getSuiTestnetObjectUrl,
   getSuiTestnetTxUrl,
   shortenSuiAddress,
 } from '../sui/constants';
 import { buildLinkDiscordTx } from '../sui/transactions';
-import {
-  executeZkLoginTransaction,
-  getTestnetSuiBalanceMist,
-} from '../sui/zkloginClient';
+import { executeZkLoginTransaction } from '../sui/zkloginClient';
 import type {
   AvatarPresetId,
   OnChainPlayerProfile,
@@ -67,9 +62,12 @@ import { SuiLogo } from './SuiLogo';
 import {
   AlertBanner,
   EmptyState,
+  SegmentedTabs,
   StatBar,
   SurfacePanel,
 } from './ui/QuickfireUI';
+
+export type ProfileTab = 'overview' | 'history' | 'invites';
 
 interface ProfileScreenProps {
   player: PlayerProfile | null;
@@ -77,6 +75,9 @@ interface ProfileScreenProps {
   onChainProfile: OnChainPlayerProfile | null;
   proverConfigured: boolean;
   gasSponsorshipEnabled?: boolean;
+  initialTab?: ProfileTab;
+  tabRequestNonce?: number;
+  onTabChange?: (tab: ProfileTab) => void;
   games: PersistedGameSummary[];
   playerInvite: PlayerInviteSummary | null;
   isLoadingHistory: boolean;
@@ -156,7 +157,9 @@ export function ProfileScreen({
   zkLogin,
   onChainProfile,
   proverConfigured,
-  gasSponsorshipEnabled = false,
+  initialTab = 'overview',
+  tabRequestNonce = 0,
+  onTabChange,
   games,
   playerInvite,
   isLoadingHistory,
@@ -176,6 +179,17 @@ export function ProfileScreen({
   onOpenLeaderboard,
   onOpenChallenges,
 }: ProfileScreenProps) {
+  const [activeTab, setActiveTab] = useState<ProfileTab>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab, tabRequestNonce]);
+
+  const handleSelectTab = (next: ProfileTab) => {
+    setActiveTab(next);
+    onTabChange?.(next);
+  };
+
   const [isEditing, setIsEditing] = useState(false);
   const [draftName, setDraftName] = useState(player?.customDisplayName ?? '');
   const [draftPreset, setDraftPreset] = useState<AvatarPresetId>(
@@ -207,43 +221,11 @@ export function ProfileScreen({
   const [detailError, setDetailError] = useState<string | null>(null);
 
   // Sui Testnet state
-  const [suiBalanceMist, setSuiBalanceMist] = useState<bigint | null>(null);
-  const [isRefreshingBalance, setIsRefreshingBalance] = useState(false);
   const [addressCopied, setAddressCopied] = useState(false);
   const [addressCopyNote, setAddressCopyNote] = useState<string | null>(null);
   const [suiBusyAction, setSuiBusyAction] = useState<string | null>(null);
   const [suiTxDigest, setSuiTxDigest] = useState<string | null>(null);
   const [suiActionError, setSuiActionError] = useState<string | null>(null);
-
-  const refreshSuiBalance = async (address: string) => {
-    setIsRefreshingBalance(true);
-    try {
-      const bal = await getTestnetSuiBalanceMist(address);
-      setSuiBalanceMist(bal);
-    } catch {
-      setSuiBalanceMist(null);
-    } finally {
-      setIsRefreshingBalance(false);
-    }
-  };
-
-  useEffect(() => {
-    if (!zkLogin.authenticated || !zkLogin.suiAddress) {
-      setSuiBalanceMist(null);
-      return;
-    }
-    let active = true;
-    getTestnetSuiBalanceMist(zkLogin.suiAddress)
-      .then((bal) => {
-        if (active) setSuiBalanceMist(bal);
-      })
-      .catch(() => {
-        if (active) setSuiBalanceMist(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [zkLogin.authenticated, zkLogin.suiAddress, onChainProfile?.profileId]);
 
   const personalInviteUrl = playerInvite
     ? buildInviteUrl(playerInvite.inviteCode)
@@ -327,7 +309,7 @@ export function ProfileScreen({
           outcome.error || 'Unable to sync display name to Sui right now.',
         );
       } else if (outcome.status === 'synced') {
-        setProfileSavedNote('Display name and emblem synced to Sui Testnet.');
+        setProfileSavedNote('Display name and emblem synced to Sui.');
       }
     } catch (err) {
       setSuiActionError(
@@ -616,7 +598,11 @@ export function ProfileScreen({
 
       {player && (
         <SurfacePanel accent>
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 border-b border-white/[0.08] pb-6">
+          <div
+            className={`flex flex-col md:flex-row md:items-center justify-between gap-6 ${
+              isEditing ? 'border-b border-white/[0.08] pb-6' : ''
+            }`}
+          >
             <div className="flex items-center gap-4 min-w-0">
               <div className="relative shrink-0">
                 <PlayerAvatar
@@ -896,89 +882,133 @@ export function ProfileScreen({
               </div>
             </form>
           )}
-
-          {/* Career StatBar */}
-          <StatBar
-            className="mt-6"
-            items={[
-              {
-                label: 'Club Rank',
-                value: player.stats.globalRank ? `#${player.stats.globalRank}` : 'Unranked',
-                sublabel:
-                  player.stats.globalTotalPlayers > 0
-                    ? `of ${player.stats.globalTotalPlayers} ranked`
-                    : 'No verified rounds',
-                valueClassName: 'text-[#60B4FF]',
-              },
-              {
-                label: 'Weekly Rank',
-                value: player.stats.weeklyRank ? `#${player.stats.weeklyRank}` : 'Unranked',
-                sublabel:
-                  player.stats.weeklyGamesPlayed > 0
-                    ? `${player.stats.weeklyPoints.toLocaleString()} pts this week`
-                    : '0 games this week',
-                valueClassName: 'text-sky-300',
-              },
-              {
-                label: 'Total Points',
-                value: player.stats.totalPoints.toLocaleString(),
-                sublabel:
-                  player.stats.migratedGamesPlayed > 0
-                    ? `${player.stats.verifiedTotalPoints.toLocaleString()} verified`
-                    : `${player.stats.overallAccuracy}% accuracy`,
-              },
-              {
-                label: 'Games Played',
-                value: player.stats.totalGamesPlayed,
-                sublabel: `${player.stats.verifiedGamesPlayed} verified`,
-              },
-              {
-                label: 'Average Score',
-                value: player.stats.averageScore,
-                sublabel: `${player.stats.totalCorrectAnswers} correct answers`,
-              },
-              {
-                label: 'Highest Score',
-                value: `${player.stats.highestScore}/1,000`,
-                valueClassName: 'text-emerald-400',
-              },
-            ]}
-          />
-
-          <div className="mt-5 flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={onStartGame}
-              className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#4DA2FF] to-[#22D3EE] px-4 text-xs font-extrabold text-[#030712] hover:brightness-110"
-            >
-              <span>Play New Round</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={onOpenLeaderboard}
-              className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#040915] px-3.5 text-xs font-semibold text-slate-200 hover:border-[#4DA2FF]/45 hover:text-slate-50"
-            >
-              <Trophy className="h-3.5 w-3.5 text-amber-300" />
-              <span>View Leaderboard</span>
-            </button>
-            <button
-              type="button"
-              onClick={onOpenChallenges}
-              className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#040915] px-3.5 text-xs font-semibold text-slate-200 hover:border-[#4DA2FF]/45 hover:text-slate-50"
-            >
-              <Swords className="h-3.5 w-3.5 text-[#4DA2FF]" />
-              <span>1v1 Challenges</span>
-            </button>
-          </div>
         </SurfacePanel>
       )}
 
-      {/* Sui Testnet zkLogin Identity + Optional Discord Callout */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <SurfacePanel
-          className={player && !player.discordLinked ? 'lg:col-span-7 space-y-5' : 'lg:col-span-12 space-y-5'}
-        >
+      {/* Profile Section Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedTabs<ProfileTab>
+          ariaLabel="Profile sections"
+          value={activeTab}
+          onChange={handleSelectTab}
+          options={[
+            {
+              id: 'overview',
+              label: 'Overview',
+              icon: <ShieldCheck className="h-3.5 w-3.5 text-[#4DA2FF]" />,
+              tone: 'sui',
+            },
+            {
+              id: 'history',
+              label: player ? `History (${games.length})` : 'History',
+              icon: <History className="h-3.5 w-3.5 text-[#4DA2FF]" />,
+              tone: 'sui',
+            },
+            {
+              id: 'invites',
+              label:
+                playerInvite && playerInvite.joinedPlayersCount > 0
+                  ? `Invites (${playerInvite.joinedPlayersCount})`
+                  : 'Invites',
+              icon: <UserPlus className="h-3.5 w-3.5 text-[#4DA2FF]" />,
+              tone: 'sui',
+            },
+          ]}
+        />
+      </div>
+
+      {activeTab === 'overview' && (
+        <div className="space-y-6">
+          {player && (
+            <SurfacePanel className="space-y-5">
+              <StatBar
+                items={[
+                  {
+                    label: 'Club Rank',
+                    value: player.stats.globalRank
+                      ? `#${player.stats.globalRank}`
+                      : 'Unranked',
+                    sublabel:
+                      player.stats.globalTotalPlayers > 0
+                        ? `of ${player.stats.globalTotalPlayers} ranked`
+                        : 'No verified rounds',
+                    valueClassName: 'text-[#60B4FF]',
+                  },
+                  {
+                    label: 'Weekly Rank',
+                    value: player.stats.weeklyRank
+                      ? `#${player.stats.weeklyRank}`
+                      : 'Unranked',
+                    sublabel:
+                      player.stats.weeklyGamesPlayed > 0
+                        ? `${player.stats.weeklyPoints.toLocaleString()} pts this week`
+                        : '0 games this week',
+                    valueClassName: 'text-sky-300',
+                  },
+                  {
+                    label: 'Total Points',
+                    value: player.stats.totalPoints.toLocaleString(),
+                    sublabel:
+                      player.stats.migratedGamesPlayed > 0
+                        ? `${player.stats.verifiedTotalPoints.toLocaleString()} verified`
+                        : `${player.stats.overallAccuracy}% accuracy`,
+                  },
+                  {
+                    label: 'Games Played',
+                    value: player.stats.totalGamesPlayed,
+                    sublabel: `${player.stats.verifiedGamesPlayed} verified`,
+                  },
+                  {
+                    label: 'Average Score',
+                    value: player.stats.averageScore,
+                    sublabel: `${player.stats.totalCorrectAnswers} correct answers`,
+                  },
+                  {
+                    label: 'Highest Score',
+                    value: `${player.stats.highestScore}/1,000`,
+                    valueClassName: 'text-emerald-400',
+                  },
+                ]}
+              />
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={onStartGame}
+                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#4DA2FF] to-[#22D3EE] px-4 text-xs font-extrabold text-[#030712] hover:brightness-110"
+                >
+                  <span>Play New Round</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenLeaderboard}
+                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#040915] px-3.5 text-xs font-semibold text-slate-200 hover:border-[#4DA2FF]/45 hover:text-slate-50"
+                >
+                  <Trophy className="h-3.5 w-3.5 text-amber-300" />
+                  <span>View Leaderboard</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenChallenges}
+                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#040915] px-3.5 text-xs font-semibold text-slate-200 hover:border-[#4DA2FF]/45 hover:text-slate-50"
+                >
+                  <Swords className="h-3.5 w-3.5 text-[#4DA2FF]" />
+                  <span>1v1 Challenges</span>
+                </button>
+              </div>
+            </SurfacePanel>
+          )}
+
+          {/* Sui Testnet zkLogin Identity + Optional Discord Callout */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <SurfacePanel
+              className={
+                player && !player.discordLinked
+                  ? 'lg:col-span-7 space-y-5'
+                  : 'lg:col-span-12 space-y-5'
+              }
+            >
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-white/[0.08] pb-5">
             <div className="min-w-0">
               <div className="flex items-center gap-2 text-xs font-semibold text-[#60B4FF]">
@@ -1008,25 +1038,7 @@ export function ProfileScreen({
                         </>
                       )}
                     </button>
-                    <a
-                      href={getSuiTestnetAccountUrl(verifiedSuiAddress)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs font-medium text-[#60B4FF] hover:underline"
-                    >
-                      <span>Suiscan</span>
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
                   </div>
-                  <input
-                    type="text"
-                    readOnly
-                    aria-label="Full Sui address"
-                    value={verifiedSuiAddress}
-                    onFocus={(e) => e.currentTarget.select()}
-                    onClick={(e) => e.currentTarget.select()}
-                    className="w-full max-w-xl rounded-lg border border-white/[0.08] bg-[#040915]/90 px-2.5 py-1.5 font-mono text-[11px] text-slate-300 select-all focus:border-[#4DA2FF]/50 focus:outline-none"
-                  />
                   {addressCopyNote && (
                     <div className="text-[11px] text-amber-300">
                       {addressCopyNote}
@@ -1068,56 +1080,18 @@ export function ProfileScreen({
             </div>
           </div>
 
-          {zkLogin.authenticated && zkLogin.suiAddress && (
+          {zkLogin.authenticated &&
+            zkLogin.suiAddress &&
+            (onChainProfile ||
+              suiActionError ||
+              suiTxDigest ||
+              !proverConfigured) && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span>
-                    Gas Balance:{' '}
-                    <strong className="font-mono text-slate-100">
-                      {isRefreshingBalance
-                        ? 'Checking...'
-                        : suiBalanceMist !== null
-                          ? `${(Number(suiBalanceMist) / 1_000_000_000).toFixed(4)} SUI`
-                          : 'Checking...'}
-                    </strong>
-                    {gasSponsorshipEnabled ? (
-                      <span className="text-emerald-300">
-                        {' '}
-                        (Sponsored Gas active — 0 SUI needed)
-                      </span>
-                    ) : (
-                      suiBalanceMist === 0n &&
-                      ' (0 SUI — get SUI gas to submit transactions)'
-                    )}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void refreshSuiBalance(zkLogin.suiAddress!)}
-                    className="cursor-pointer font-semibold text-[#60B4FF] hover:underline"
-                  >
-                    Refresh
-                  </button>
-                  {!gasSponsorshipEnabled &&
-                    suiBalanceMist !== null &&
-                    suiBalanceMist < 20_000_000n && (
-                      <a
-                        href={`https://faucet.sui.io/?address=${encodeURIComponent(zkLogin.suiAddress)}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 font-semibold text-[#60B4FF] hover:underline"
-                      >
-                        <span>Get SUI Gas</span>
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
+              {!proverConfigured && (
+                <div className="text-xs text-amber-300">
+                  On-chain signing unavailable
                 </div>
-                {!proverConfigured && (
-                  <span className="text-amber-300">
-                    On-chain signing unavailable
-                  </span>
-                )}
-              </div>
+              )}
 
               {suiActionError && (
                 <AlertBanner tone="error">{suiActionError}</AlertBanner>
@@ -1142,23 +1116,16 @@ export function ProfileScreen({
                 </AlertBanner>
               )}
 
-              {onChainProfile ? (
+              {onChainProfile && (
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-                    <span>
-                      Profile Object:{' '}
-                      <a
-                        href={getSuiTestnetObjectUrl(onChainProfile.profileId)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="font-mono text-[#60B4FF] hover:underline"
-                      >
-                        {shortenSuiAddress(onChainProfile.profileId, 8, 6)}
-                      </a>
-                      {onChainProfile.discordHandle
-                        ? ` · Linked Discord: @${onChainProfile.discordHandle}`
-                        : ''}
-                    </span>
+                    {onChainProfile.discordHandle ? (
+                      <span>
+                        Linked Discord: @{onChainProfile.discordHandle}
+                      </span>
+                    ) : (
+                      <span />
+                    )}
                     {player && (
                       <div className="flex items-center gap-2">
                         <span>
@@ -1247,9 +1214,6 @@ export function ProfileScreen({
                             ? `Linked to Discord @${onChainProfile.discordHandle}`
                             : `Link Discord (@${player.discordUsername}) to this Sui Profile`}
                         </strong>
-                        <span className="text-slate-400">
-                          Links your Discord handle securely to your on-chain profile.
-                        </span>
                       </div>
                       <button
                         type="button"
@@ -1271,13 +1235,6 @@ export function ProfileScreen({
                     </div>
                   )}
                 </div>
-              ) : (
-                <AlertBanner
-                  tone="info"
-                  title="Ready for automatic on-chain recording"
-                >
-                  Your on-chain profile is created automatically on your first recorded round.
-                </AlertBanner>
               )}
             </div>
           )}
@@ -1310,13 +1267,14 @@ export function ProfileScreen({
             </button>
           </SurfacePanel>
         )}
-      </div>
+          </div>
+        </div>
+      )}
 
-      {/* Personal Invite Hub & Verified History */}
-      {player && (
-        <>
-          {playerInvite && personalInviteUrl && (
-            <SurfacePanel className="space-y-4">
+      {/* Personal Invite Hub */}
+      {activeTab === 'invites' && (
+        player && playerInvite && personalInviteUrl ? (
+          <SurfacePanel className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
                 <div>
                   <div className="flex items-center gap-2 text-xs font-bold text-[#60B4FF]">
@@ -1326,9 +1284,6 @@ export function ProfileScreen({
                   <h2 className="mt-1 font-display text-xl font-bold text-slate-50">
                     Personal Invite Link
                   </h2>
-                  <p className="mt-1 text-xs sm:text-sm text-slate-400">
-                    Share your invite link with friends or Discord. Joins count new players who connect through your link.
-                  </p>
                 </div>
                 <div className="text-left sm:text-right shrink-0">
                   <div className="text-xs font-medium text-slate-400">
@@ -1446,17 +1401,36 @@ export function ProfileScreen({
                 </div>
               )}
             </SurfacePanel>
-          )}
+          ) : (
+            <SurfacePanel>
+              <EmptyState
+                icon={<UserPlus className="h-6 w-6 text-[#4DA2FF]" />}
+                title="Invite link unavailable yet"
+                description="Finish a round or refresh your profile session to generate your personal invite link."
+                action={
+                  <button
+                    type="button"
+                    onClick={onStartGame}
+                    className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-gradient-to-r from-[#4DA2FF] to-[#22D3EE] px-5 text-xs font-extrabold text-[#030712] hover:brightness-110"
+                  >
+                    <span>Play New Round</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                }
+              />
+            </SurfacePanel>
+          )
+      )}
 
+      {/* Verified History */}
+      {activeTab === 'history' && (
+        player ? (
           <SurfacePanel className="space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
               <div>
                 <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-50">
                   Verified Game History
                 </h2>
-                <p className="mt-1 text-xs sm:text-sm text-slate-400">
-                  Your saved rounds and on-chain status. Select any round to review answers.
-                </p>
               </div>
               <button
                 type="button"
@@ -1521,19 +1495,6 @@ export function ProfileScreen({
                             <span className="text-xs font-semibold text-[#60B4FF]">
                               {game.performanceLabel}
                             </span>
-                            <span className="text-slate-600" aria-hidden="true">
-                              ·
-                            </span>
-                            <span
-                              className={`inline-flex items-center gap-1 text-xs font-medium ${
-                                isVerified ? 'text-emerald-400' : 'text-amber-400'
-                              }`}
-                            >
-                              <ShieldCheck className="h-3.5 w-3.5" />
-                              {isVerified
-                                ? 'Server Verified'
-                                : 'Historical Guest Migration'}
-                            </span>
                             {game.onChainStatus === 'confirmed' && (
                               <span className="inline-flex items-center gap-1 text-xs font-semibold text-sky-300">
                                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
@@ -1555,16 +1516,6 @@ export function ProfileScreen({
                           </div>
                           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400">
                             <span>{formatDate(game.completedAt)}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>Bank {game.questionBankVersion}</span>
-                            {isVerified && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="font-mono text-[11px] text-slate-500">
-                                  ID {game.id}
-                                </span>
-                              </>
-                            )}
                           </div>
                         </div>
 
@@ -1736,7 +1687,25 @@ export function ProfileScreen({
               </div>
             )}
           </SurfacePanel>
-        </>
+        ) : (
+          <SurfacePanel>
+            <EmptyState
+              icon={<History className="h-6 w-6 text-[#4DA2FF]" />}
+              title="No saved rounds yet"
+              description="Play a 10-question round while signed in to save verified results and full answer reviews."
+              action={
+                <button
+                  type="button"
+                  onClick={onStartGame}
+                  className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-gradient-to-r from-[#4DA2FF] to-[#22D3EE] px-5 text-xs font-extrabold text-[#030712] hover:brightness-110"
+                >
+                  <span>Start First Round</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              }
+            />
+          </SurfacePanel>
+        )
       )}
 
       {cropCandidateFile && (

@@ -110,6 +110,51 @@
   }
 }
 
+@keyframes qf-water-ripple {
+  0% {
+    transform: scale(0.88);
+    opacity: 0.62;
+  }
+  100% {
+    transform: scale(1.46);
+    opacity: 0;
+  }
+}
+
+@keyframes qf-water-wave-scroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes qf-countdown-pop {
+  0% {
+    opacity: 0;
+    transform: scale(1.24) translateY(4px);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(0.97) translateY(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes qf-droplet-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
 .qf-animate-enter {
   animation: qf-enter-up 150ms ease-out backwards;
 }
@@ -126,11 +171,41 @@
   animation: quickfire-subtle-urgency 0.65s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
+.qf-water-ripple {
+  animation: qf-water-ripple 1s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.qf-water-ripple-delay {
+  animation: qf-water-ripple 2s cubic-bezier(0.16, 1, 0.3, 1) 0.45s infinite;
+}
+
+.qf-water-wave-front {
+  animation: qf-water-wave-scroll 2.6s linear infinite;
+}
+
+.qf-water-wave-back {
+  animation: qf-water-wave-scroll 3.8s linear reverse infinite;
+}
+
+.qf-countdown-pop {
+  animation: qf-countdown-pop 340ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.qf-droplet-float {
+  animation: qf-droplet-float 2.4s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .qf-animate-enter,
   .qf-animate-question,
   .qf-animate-sheet,
-  .animate-subtle-urgency {
+  .animate-subtle-urgency,
+  .qf-water-ripple,
+  .qf-water-ripple-delay,
+  .qf-water-wave-front,
+  .qf-water-wave-back,
+  .qf-countdown-pop,
+  .qf-droplet-float {
     animation: none !important;
   }
   * {

@@ -725,6 +725,19 @@ export async function prepareOnChainChallenge(): Promise<{
   return apiFetch('/api/sui/challenges/prepare', { method: 'POST' });
 }
 
+export async function scheduleOnChainChallenge(
+  challengeId: string,
+  scheduledAt: string,
+): Promise<{ challenge: OnChainChallengeDetail }> {
+  return apiFetch<{ challenge: OnChainChallengeDetail }>(
+    `/api/sui/challenges/${encodeURIComponent(challengeId)}/schedule`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ scheduledAt }),
+    },
+  );
+}
+
 export async function attestDiscordLink(): Promise<DiscordLinkAttestationPayload> {
   return apiFetch<DiscordLinkAttestationPayload>(
     '/api/sui/discord-link/attest',

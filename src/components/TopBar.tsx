@@ -4,7 +4,6 @@ import {
   ChevronDown,
   History,
   Home,
-  Info,
   Loader2,
   LogOut,
   Menu,
@@ -26,10 +25,12 @@ import type {
 import { BrandMark } from './BrandMark';
 import { DiscordMark } from './DiscordMark';
 import { PlayerAvatar } from './PlayerAvatar';
+import type { ProfileTab } from './ProfileScreen';
 import { SuiLogo } from './SuiLogo';
 
 interface TopBarProps {
   currentView: GameView;
+  activeProfileTab?: ProfileTab;
   player: PlayerProfile | null;
   zkLogin: ZkLoginSessionState;
   onChainProfile?: OnChainPlayerProfile | null;
@@ -45,16 +46,9 @@ interface TopBarProps {
   onToggleMute: () => void;
 }
 
-const DESKTOP_NAV_ITEMS: { view: GameView; label: string }[] = [
-  { view: 'HOW_TO_PLAY', label: 'How to Play' },
-  { view: 'LEADERBOARD', label: 'Leaderboard' },
-  { view: 'CHALLENGES', label: 'Challenges' },
-  { view: 'HISTORY', label: 'My Results' },
-  { view: 'ABOUT', label: 'About' },
-];
-
 export function TopBar({
   currentView,
+  activeProfileTab = 'overview',
   player,
   zkLogin,
   onChainProfile = null,
@@ -136,8 +130,24 @@ export function TopBar({
             aria-label="Primary navigation"
             className="hidden md:flex items-center gap-6 lg:gap-7 text-sm font-medium"
           >
-            {DESKTOP_NAV_ITEMS.map((item) => {
-              const active = currentView === item.view;
+            {(
+              [
+                { view: 'LEADERBOARD' as GameView, label: 'Leaderboard' },
+                { view: 'CHALLENGES' as GameView, label: 'Challenges' },
+                {
+                  view: 'HISTORY' as GameView,
+                  label: isSignedIn ? 'History' : 'My Results',
+                },
+                { view: 'HOW_TO_PLAY' as GameView, label: 'Rules & Info' },
+              ] as const
+            ).map((item) => {
+              const active =
+                item.view === 'HISTORY'
+                  ? currentView === 'HISTORY' ||
+                    (currentView === 'PROFILE' && activeProfileTab === 'history')
+                  : item.view === 'HOW_TO_PLAY'
+                    ? currentView === 'HOW_TO_PLAY' || currentView === 'ABOUT'
+                    : currentView === item.view;
               return (
                 <button
                   key={item.view}
@@ -388,7 +398,7 @@ export function TopBar({
           </div>
         </div>
 
-        {/* Mobile secondary menu for Rules, About & Sound */}
+        {/* Mobile secondary menu for Rules & Sound */}
         {mobileMoreOpen && (
           <nav
             aria-label="Secondary mobile navigation"
@@ -398,25 +408,13 @@ export function TopBar({
               type="button"
               onClick={() => handleNav('HOW_TO_PLAY')}
               className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${
-                currentView === 'HOW_TO_PLAY'
+                currentView === 'HOW_TO_PLAY' || currentView === 'ABOUT'
                   ? 'bg-[#0F1E3D] text-[#4DA2FF]'
                   : 'text-slate-200 hover:bg-white/[0.04]'
               }`}
             >
               <BookOpen className="h-4 w-4 text-[#4DA2FF]" />
-              <span>How to Play</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleNav('ABOUT')}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${
-                currentView === 'ABOUT'
-                  ? 'bg-[#0F1E3D] text-[#4DA2FF]'
-                  : 'text-slate-200 hover:bg-white/[0.04]'
-              }`}
-            >
-              <Info className="h-4 w-4 text-[#4DA2FF]" />
-              <span>About</span>
+              <span>Rules &amp; Info</span>
             </button>
             <button
               type="button"
@@ -447,17 +445,19 @@ export function TopBar({
               { view: 'HOME' as GameView, label: 'Play', Icon: Home },
               { view: 'LEADERBOARD' as GameView, label: 'Ranks', Icon: Trophy },
               { view: 'CHALLENGES' as GameView, label: 'Duels', Icon: Swords },
-              { view: 'HISTORY' as GameView, label: 'Results', Icon: History },
               {
-                view: (isSignedIn ? 'PROFILE' : 'HOW_TO_PLAY') as GameView,
-                label: isSignedIn ? 'Profile' : 'Rules',
-                Icon: isSignedIn ? User : BookOpen,
+                view: (isSignedIn ? 'PROFILE' : 'HISTORY') as GameView,
+                label: isSignedIn ? 'Profile' : 'Results',
+                Icon: isSignedIn ? User : History,
               },
+              { view: 'HOW_TO_PLAY' as GameView, label: 'Rules', Icon: BookOpen },
             ] as const
           ).map(({ view, label, Icon }) => {
             const active =
               currentView === view ||
-              (view === 'HOME' && currentView === 'RESULTS');
+              (view === 'HOME' && currentView === 'RESULTS') ||
+              (view === 'PROFILE' && currentView === 'HISTORY') ||
+              (view === 'HOW_TO_PLAY' && currentView === 'ABOUT');
             return (
               <button
                 key={label}

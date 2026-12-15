@@ -44,6 +44,10 @@ interface LockedQuestionState {
 const RING_RADIUS = 42;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
+const PRE_GAME_COUNTDOWN_MS = 5000;
+const PRE_GAME_RING_RADIUS = 92;
+const PRE_GAME_RING_CIRCUMFERENCE = 2 * Math.PI * PRE_GAME_RING_RADIUS;
+
 const KEYCAP_NUMBER: Record<OptionLabel, string> = {
   A: '1',
   B: '2',
@@ -68,6 +72,12 @@ export function GameplayArena({
     null,
   );
   const [confirmQuitChallenge, setConfirmQuitChallenge] = useState(false);
+  const [isPreGameCountdown, setIsPreGameCountdown] = useState(
+    questions.length > 0,
+  );
+  const [preGameRemainingMs, setPreGameRemainingMs] = useState(
+    PRE_GAME_COUNTDOWN_MS,
+  );
 
   // Refs for timestamp accuracy, duplicate-submission locks, and timer cleanup
   const startTimeRef = useRef<number>(0);
@@ -76,6 +86,11 @@ export function GameplayArena({
   const rafIdRef = useRef<number | null>(null);
   const expiryTimerRef = useRef<number | null>(null);
   const transitionTimerRef = useRef<number | null>(null);
+  const preGameEndRef = useRef<number>(0);
+  const preGameRafRef = useRef<number | null>(null);
+  const preGameTimerRef = useRef<number | null>(null);
+  const preGameDoneRef = useRef<boolean>(false);
+  const lastPreGameSecondRef = useRef<number>(-1);
   const submissionsRef = useRef<RoundAnswerSubmission[]>([]);
   const lastUrgentSecondRef = useRef<number>(-1);
   const isMountedRef = useRef<boolean>(true);
@@ -96,6 +111,14 @@ export function GameplayArena({
       window.clearTimeout(transitionTimerRef.current);
       transitionTimerRef.current = null;
     }
+    if (preGameRafRef.current !== null) {
+      cancelAnimationFrame(preGameRafRef.current);
+      preGameRafRef.current = null;
+    }
+    if (preGameTimerRef.current !== null) {
+      window.clearTimeout(preGameTimerRef.current);
+      preGameTimerRef.current = null;
+    }
   }, []);
 
   useEffect(() => {
@@ -114,9 +137,14 @@ export function GameplayArena({
     setActiveLocked(null);
     setRemainingMs(QUESTION_DURATION_MS);
     setIsUrgent(false);
+    setConfirmQuitChallenge(false);
+    setIsPreGameCountdown(questions.length > 0);
+    setPreGameRemainingMs(PRE_GAME_COUNTDOWN_MS);
     lockedRef.current = false;
     lastUrgentSecondRef.current = -1;
-  }, [roundKey, clearAllTimers]);
+    preGameDoneRef.current = false;
+    lastPreGameSecondRef.current = -1;
+  }, [roundKey, questions.length, clearAllTimers]);
 
   useEffect(() => {
     const isRoundInProgress =
@@ -193,9 +221,64 @@ export function GameplayArena({
     [clearAllTimers, onCompleteRound, questionIndex, questions],
   );
 
-  // Strict timestamp-driven 5.0s countdown
+  // Water-themed 5.0s pre-game countdown before Question 1 begins
   useEffect(() => {
-    if (!currentQuestion) return;
+    if (!isPreGameCountdown || questions.length === 0) return;
+
+    clearAllTimers();
+    preGameDoneRef.current = false;
+    lastPreGameSecondRef.current = 5;
+    setPreGameRemainingMs(PRE_GAME_COUNTDOWN_MS);
+    soundFx.playCountdownDrop(5);
+
+    const start = performance.now();
+    const end = start + PRE_GAME_COUNTDOWN_MS;
+    preGameEndRef.current = end;
+
+    const finishPreGame = () => {
+      if (preGameDoneRef.current || !isMountedRef.current) return;
+      preGameDoneRef.current = true;
+      clearAllTimers();
+      setPreGameRemainingMs(0);
+      setIsPreGameCountdown(false);
+      soundFx.playRoundStart();
+    };
+
+    preGameTimerRef.current = window.setTimeout(
+      finishPreGame,
+      PRE_GAME_COUNTDOWN_MS,
+    );
+
+    const tickPreGame = () => {
+      if (preGameDoneRef.current || !isMountedRef.current) return;
+      const now = performance.now();
+      const rem = Math.max(0, preGameEndRef.current - now);
+      setPreGameRemainingMs(rem);
+
+      if (rem <= 0) {
+        finishPreGame();
+        return;
+      }
+
+      const currentSecond = Math.max(1, Math.min(5, Math.ceil(rem / 1000)));
+      if (currentSecond !== lastPreGameSecondRef.current) {
+        lastPreGameSecondRef.current = currentSecond;
+        soundFx.playCountdownDrop(currentSecond);
+      }
+
+      preGameRafRef.current = requestAnimationFrame(tickPreGame);
+    };
+
+    preGameRafRef.current = requestAnimationFrame(tickPreGame);
+
+    return () => {
+      clearAllTimers();
+    };
+  }, [isPreGameCountdown, roundKey, questions.length, clearAllTimers]);
+
+  // Strict timestamp-driven 5.0s countdown per question (paused until pre-game finishes)
+  useEffect(() => {
+    if (!currentQuestion || isPreGameCountdown) return;
 
     clearAllTimers();
     lockedRef.current = false;
@@ -245,11 +328,18 @@ export function GameplayArena({
     return () => {
       clearAllTimers();
     };
-  }, [questionIndex, roundKey, currentQuestion, clearAllTimers, finalizeQuestion]);
+  }, [
+    questionIndex,
+    roundKey,
+    currentQuestion,
+    isPreGameCountdown,
+    clearAllTimers,
+    finalizeQuestion,
+  ]);
 
   const handleSelectOption = useCallback(
     (label: OptionLabel) => {
-      if (lockedRef.current) return;
+      if (isPreGameCountdown || lockedRef.current) return;
       const now = performance.now();
       if (now > deadlineRef.current) {
         finalizeQuestion(null, now);
@@ -257,7 +347,7 @@ export function GameplayArena({
       }
       finalizeQuestion(label, now);
     },
-    [finalizeQuestion],
+    [finalizeQuestion, isPreGameCountdown],
   );
 
   useEffect(() => {
@@ -275,7 +365,7 @@ export function GameplayArena({
         return;
       }
 
-      if (lockedRef.current) return;
+      if (isPreGameCountdown || lockedRef.current) return;
 
       const key = event.key.toUpperCase();
       if (key === 'A' || key === '1') {
@@ -292,7 +382,13 @@ export function GameplayArena({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [clearAllTimers, handleSelectOption, isChallengeMatch, onExit]);
+  }, [
+    clearAllTimers,
+    handleSelectOption,
+    isChallengeMatch,
+    isPreGameCountdown,
+    onExit,
+  ]);
 
   if (!currentQuestion) {
     return null;
@@ -316,22 +412,37 @@ export function GameplayArena({
         ? '#FBBF24'
         : '#4DA2FF';
 
+  const preGameSecond = Math.max(
+    1,
+    Math.min(5, Math.ceil(preGameRemainingMs / 1000)),
+  );
+  const preGameProgress = Math.max(
+    0,
+    Math.min(1, 1 - preGameRemainingMs / PRE_GAME_COUNTDOWN_MS),
+  );
+  const preGameDashoffset = PRE_GAME_RING_CIRCUMFERENCE * (1 - preGameProgress);
+  const waterFillTranslateY = 92 - preGameProgress * 100;
+
   return (
     <div className="qf-arena-backdrop relative min-h-[100dvh] flex flex-col bg-[#030712] text-slate-50 select-none overflow-hidden">
       {/* Compositor-only reactive urgency lighting layers */}
       <div
         className={`pointer-events-none absolute -top-32 left-1/2 -translate-x-1/2 h-96 w-[720px] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(77,162,255,0.16)_0%,transparent_70%)] transition-opacity duration-200 ${
-          isUrgent && !isLocked ? 'opacity-0' : 'opacity-100'
+          !isPreGameCountdown && isUrgent && !isLocked ? 'opacity-0' : 'opacity-100'
         }`}
       />
       <div
         className={`pointer-events-none absolute -top-32 left-1/2 -translate-x-1/2 h-96 w-[720px] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(251,191,36,0.18)_0%,transparent_70%)] transition-opacity duration-150 ${
-          isUrgent && !isFinalSecond && !isLocked ? 'opacity-100' : 'opacity-0'
+          !isPreGameCountdown && isUrgent && !isFinalSecond && !isLocked
+            ? 'opacity-100'
+            : 'opacity-0'
         }`}
       />
       <div
         className={`pointer-events-none absolute -top-32 left-1/2 -translate-x-1/2 h-96 w-[720px] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(251,113,133,0.22)_0%,transparent_70%)] transition-opacity duration-150 ${
-          isFinalSecond && !isLocked ? 'opacity-100' : 'opacity-0'
+          !isPreGameCountdown && isFinalSecond && !isLocked
+            ? 'opacity-100'
+            : 'opacity-0'
         }`}
       />
 
@@ -340,20 +451,40 @@ export function GameplayArena({
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <GameLogo size="xs" decorative />
-            <span className="font-mono text-sm sm:text-base font-extrabold text-slate-50 tabular-nums shrink-0">
-              {questionIndex + 1}
-              <span className="text-slate-500 font-semibold">/{QUESTIONS_PER_ROUND}</span>
-            </span>
-            <span className="text-slate-600" aria-hidden="true">
-              ·
-            </span>
-            <span className="text-xs sm:text-sm font-medium text-slate-300 truncate">
-              {isChallengeMatch
-                ? `1v1 Duel · ${currentQuestion.category}`
-                : isRankedMatch
-                  ? `Ranked · ${currentQuestion.category}`
-                  : currentQuestion.category}
-            </span>
+            {isPreGameCountdown ? (
+              <>
+                <span className="font-mono text-sm sm:text-base font-extrabold text-[#60B4FF] tabular-nums shrink-0">
+                  0<span className="text-slate-500 font-semibold">/{QUESTIONS_PER_ROUND}</span>
+                </span>
+                <span className="text-slate-600" aria-hidden="true">
+                  ·
+                </span>
+                <span className="text-xs sm:text-sm font-medium text-slate-300 truncate">
+                  {isChallengeMatch
+                    ? '1v1 Duel · Get Ready'
+                    : isRankedMatch
+                      ? 'Ranked Round · Get Ready'
+                      : 'Quickfire · Get Ready'}
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="font-mono text-sm sm:text-base font-extrabold text-slate-50 tabular-nums shrink-0">
+                  {questionIndex + 1}
+                  <span className="text-slate-500 font-semibold">/{QUESTIONS_PER_ROUND}</span>
+                </span>
+                <span className="text-slate-600" aria-hidden="true">
+                  ·
+                </span>
+                <span className="text-xs sm:text-sm font-medium text-slate-300 truncate">
+                  {isChallengeMatch
+                    ? `1v1 Duel · ${currentQuestion.category}`
+                    : isRankedMatch
+                      ? `Ranked · ${currentQuestion.category}`
+                      : currentQuestion.category}
+                </span>
+              </>
+            )}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -429,23 +560,29 @@ export function GameplayArena({
         {/* 10-Step Telemetry Progress Rail */}
         <div
           className="mt-4 grid grid-cols-10 gap-1.5"
-          aria-label={`Question ${questionIndex + 1} of ${QUESTIONS_PER_ROUND}`}
+          aria-label={
+            isPreGameCountdown
+              ? 'Round starting soon'
+              : `Question ${questionIndex + 1} of ${QUESTIONS_PER_ROUND}`
+          }
         >
           {Array.from({ length: QUESTIONS_PER_ROUND }).map((_, idx) => {
             const pastSub = submissions[idx];
             let barClass = 'bg-white/[0.08]';
 
-            if (pastSub) {
-              barClass =
-                pastSub.selectedLabel !== null
-                  ? 'bg-[#22D3EE]'
-                  : 'bg-amber-500';
-            } else if (idx === questionIndex) {
-              barClass = isFinalSecond
-                ? 'bg-rose-400 shadow-[0_0_12px_rgba(251,113,133,0.65)]'
-                : isUrgent
-                  ? 'bg-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.55)]'
-                  : 'bg-[#4DA2FF] shadow-[0_0_12px_rgba(77,162,255,0.55)]';
+            if (!isPreGameCountdown) {
+              if (pastSub) {
+                barClass =
+                  pastSub.selectedLabel !== null
+                    ? 'bg-[#22D3EE]'
+                    : 'bg-amber-500';
+              } else if (idx === questionIndex) {
+                barClass = isFinalSecond
+                  ? 'bg-rose-400 shadow-[0_0_12px_rgba(251,113,133,0.65)]'
+                  : isUrgent
+                    ? 'bg-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.55)]'
+                    : 'bg-[#4DA2FF] shadow-[0_0_12px_rgba(77,162,255,0.55)]';
+              }
             }
 
             return (
@@ -458,8 +595,186 @@ export function GameplayArena({
         </div>
       </header>
 
-      {/* Main Arena Stage */}
-      <main className="relative z-10 mx-auto flex w-full max-w-4xl flex-1 flex-col justify-between px-4 py-3 sm:px-6 sm:py-6">
+      {isPreGameCountdown ? (
+        <main
+          className="relative z-10 mx-auto flex w-full max-w-4xl flex-1 flex-col items-center justify-center px-4 py-6 sm:px-6"
+          aria-live="polite"
+        >
+          <div className="qf-animate-enter flex w-full max-w-md flex-col items-center text-center">
+            {/* Water-themed Sui Countdown Orb */}
+            <div className="relative flex h-56 w-56 sm:h-64 sm:w-64 items-center justify-center">
+              {/* Concentric expanding water ripples */}
+              <div
+                aria-hidden="true"
+                className="qf-water-ripple pointer-events-none absolute inset-3 rounded-full border border-[#4DA2FF]/45"
+              />
+              <div
+                aria-hidden="true"
+                className="qf-water-ripple-delay pointer-events-none absolute inset-3 rounded-full border border-[#22D3EE]/35"
+              />
+
+              {/* Outer sweeping tide ring */}
+              <svg
+                className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
+                viewBox="0 0 200 200"
+                aria-hidden="true"
+              >
+                <defs>
+                  <linearGradient
+                    id="qf-tide-ring-grad"
+                    x1="0%"
+                    y1="0%"
+                    x2="100%"
+                    y2="100%"
+                  >
+                    <stop offset="0%" stopColor="#4DA2FF" />
+                    <stop offset="100%" stopColor="#22D3EE" />
+                  </linearGradient>
+                </defs>
+                <circle
+                  cx="100"
+                  cy="100"
+                  r={PRE_GAME_RING_RADIUS}
+                  fill="none"
+                  stroke="rgba(255, 255, 255, 0.08)"
+                  strokeWidth="5"
+                />
+                <circle
+                  cx="100"
+                  cy="100"
+                  r={PRE_GAME_RING_RADIUS}
+                  fill="none"
+                  stroke="url(#qf-tide-ring-grad)"
+                  strokeWidth="5.5"
+                  strokeLinecap="round"
+                  strokeDasharray={PRE_GAME_RING_CIRCUMFERENCE}
+                  strokeDashoffset={preGameDashoffset}
+                />
+              </svg>
+
+              {/* Circular clipped water basin */}
+              <div className="relative flex h-44 w-44 sm:h-52 sm:w-52 items-center justify-center overflow-hidden rounded-full border border-[#4DA2FF]/40 bg-[#050D1E] shadow-[inset_0_0_32px_rgba(3,7,18,0.88),0_0_44px_rgba(77,162,255,0.2)]">
+                {/* Rising liquid surge driven by compositor-only translate3d */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 flex flex-col will-change-transform"
+                  style={{
+                    transform: `translate3d(0, ${waterFillTranslateY}%, 0)`,
+                  }}
+                >
+                  {/* Back wave crest */}
+                  <div className="relative h-6 w-full shrink-0 overflow-visible">
+                    <svg
+                      viewBox="0 0 240 24"
+                      preserveAspectRatio="none"
+                      className="qf-water-wave-back absolute left-0 -top-3 h-7 w-[200%] opacity-50"
+                    >
+                      <path
+                        d="M0,12 Q30,2 60,12 T120,12 Q150,2 180,12 T240,12 L240,24 L0,24 Z"
+                        fill="#4DA2FF"
+                      />
+                    </svg>
+                    {/* Front wave crest */}
+                    <svg
+                      viewBox="0 0 240 24"
+                      preserveAspectRatio="none"
+                      className="qf-water-wave-front absolute left-0 -top-2 h-7 w-[200%] opacity-85"
+                    >
+                      <defs>
+                        <linearGradient
+                          id="qf-wave-front-grad"
+                          x1="0%"
+                          y1="0%"
+                          x2="0%"
+                          y2="100%"
+                        >
+                          <stop offset="0%" stopColor="#22D3EE" stopOpacity="0.88" />
+                          <stop offset="100%" stopColor="#4DA2FF" stopOpacity="0.72" />
+                        </linearGradient>
+                      </defs>
+                      <path
+                        d="M0,12 Q30,2 60,12 T120,12 Q150,2 180,12 T240,12 L240,24 L0,24 Z"
+                        fill="url(#qf-wave-front-grad)"
+                      />
+                    </svg>
+                  </div>
+                  {/* Deep ocean body below wave crest */}
+                  <div className="flex-1 w-full bg-gradient-to-b from-[#38BDF8]/70 via-[#4DA2FF]/75 to-[#0B4EA2]/95" />
+                </div>
+
+                {/* Specular glass reflection */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 rounded-full bg-[radial-gradient(circle_at_30%_22%,rgba(255,255,255,0.14)_0%,transparent_52%)]"
+                />
+
+                {/* Foreground droplet emblem & crisp countdown numeral */}
+                <div className="relative z-10 flex flex-col items-center justify-center">
+                  <svg
+                    viewBox="0 0 24 30"
+                    className="qf-droplet-float mb-1.5 h-6 w-5 text-[#7DD3FC] drop-shadow-[0_2px_10px_rgba(34,211,238,0.55)]"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M12 1.8C12 1.8 21 12.1 21 18.6C21 23.8 16.97 28 12 28C7.03 28 3 23.8 3 18.6C3 12.1 12 1.8 12 1.8Z"
+                      fill="currentColor"
+                      fillOpacity="0.22"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                    />
+                    <path
+                      d="M8.5 19.2C8.5 21.6 10.2 23.4 12.5 23.6"
+                      stroke="#E0F2FE"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+
+                  <span
+                    key={preGameSecond}
+                    className="qf-countdown-pop font-display text-6xl sm:text-7xl font-extrabold tabular-nums leading-none text-white drop-shadow-[0_4px_18px_rgba(3,7,18,0.85)]"
+                  >
+                    {preGameSecond}
+                  </span>
+
+                  <span className="mt-1.5 text-[11px] font-bold uppercase tracking-[0.22em] text-sky-100/90 drop-shadow-[0_1px_6px_rgba(3,7,18,0.8)]">
+                    Get Ready
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <h2 className="mt-7 font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-50">
+              {isChallengeMatch
+                ? '1v1 Duel Starting'
+                : isRankedMatch
+                  ? 'Ranked Round Starting'
+                  : 'Dive Into Quickfire'}
+            </h2>
+            <p className="mt-2 text-sm text-slate-300">
+              {QUESTIONS_PER_ROUND} questions · 5 seconds per question
+            </p>
+
+            {/* Smooth synchronized water fill bar */}
+            <div className="mt-5 w-full max-w-xs h-1.5 overflow-hidden rounded-full bg-white/[0.08]">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-[#4DA2FF] to-[#22D3EE]"
+                style={{
+                  transform: `scaleX(${preGameProgress})`,
+                  transformOrigin: 'left center',
+                }}
+              />
+            </div>
+
+            <p className="mt-4 text-xs font-medium text-slate-400">
+              Answer fast with A, B, C or keys 1, 2, 3
+            </p>
+          </div>
+        </main>
+      ) : (
+        /* Main Arena Stage */
+        <main className="relative z-10 mx-auto flex w-full max-w-4xl flex-1 flex-col justify-between px-4 py-3 sm:px-6 sm:py-6">
         {/* Precision Countdown Dial & Lock Status */}
         <div className="flex flex-col items-center justify-center pt-1">
           <div
@@ -645,6 +960,7 @@ export function GameplayArena({
           })}
         </div>
       </main>
+      )}
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { BellRing, X } from 'lucide-react';
 import {
   ApiError,
   attributeInvite,
@@ -28,7 +29,6 @@ import {
   updateRoundOnChainStatus,
   verifyVerifierRound,
 } from './api/client';
-import { AboutScreen } from './components/AboutScreen';
 import { ChallengesScreen } from './components/ChallengesScreen';
 import { DiscordEntryGate } from './components/DiscordEntryGate';
 import { GameplayArena } from './components/GameplayArena';
@@ -36,7 +36,7 @@ import { HistoryScreen } from './components/HistoryScreen';
 import { HomeScreen } from './components/HomeScreen';
 import { HowToPlayScreen } from './components/HowToPlayScreen';
 import { LeaderboardScreen } from './components/LeaderboardScreen';
-import { ProfileScreen } from './components/ProfileScreen';
+import { ProfileScreen, type ProfileTab } from './components/ProfileScreen';
 import {
   type OnChainTxState,
   type ResultProvenance,
@@ -83,6 +83,14 @@ import type {
   ZkLoginSessionState,
 } from './types/game';
 import { soundFx } from './utils/audio';
+import {
+  formatCountdownDuration,
+  getMatchReminders,
+  type MatchReminder,
+  REMINDER_LEAD_MS,
+  REMINDERS_CHANGED_EVENT,
+  updateMatchReminder,
+} from './utils/challengeSchedule';
 import { buildInviteUrl } from './utils/share';
 
 const PENDING_CHALLENGE_STORAGE_KEY = 'sq_pending_challenge_id';
@@ -245,6 +253,8 @@ export default function App() {
   const [view, setView] = useState<GameView>(() =>
     extractChallengeIdFromLocation() ? 'CHALLENGES' : 'HOME',
   );
+  const [profileTab, setProfileTab] = useState<ProfileTab>('overview');
+  const [profileTabNonce, setProfileTabNonce] = useState(0);
   const [roundKey, setRoundKey] = useState(0);
   const [questionBankCount, setQuestionBankCount] = useState<number>(340);
 
@@ -325,6 +335,11 @@ export default function App() {
     null,
   );
   const [isStartingChallenge, setIsStartingChallenge] = useState(false);
+  const [matchReminderAlert, setMatchReminderAlert] = useState<{
+    reminder: MatchReminder;
+    phase: 'soon' | 'open';
+    nowMs: number;
+  } | null>(null);
   const [challengeActionError, setChallengeActionError] = useState<
     string | null
   >(null);
@@ -1063,7 +1078,7 @@ export default function App() {
           if (balance === 0n) {
             return {
               status: 'skipped',
-              error: '0 SUI gas balance — top up Testnet SUI to sync on-chain.',
+              error: 'Unable to sync on-chain right now.',
             };
           }
         } catch {
@@ -1499,7 +1514,8 @@ export default function App() {
         try {
           const balanceMist = await getTestnetSuiBalanceMist(targetAddress);
           if (balanceMist === 0n) {
-            const gasMsg = `Your Sui address (${targetAddress.slice(0, 10)}...) currently holds 0 SUI for gas. Request gas and retry — your verified score is already saved.`;
+            const gasMsg =
+              'Unable to record on-chain right now. Retry in a moment — your verified score is already saved.';
             await updateRoundOnChainStatus(roundId, 'delayed', gasMsg).catch(
               () => {},
             );
@@ -2053,6 +2069,28 @@ export default function App() {
   const handleNavigate = useCallback(
     (nextView: GameView) => {
       setChallengeActionError(null);
+      if (nextView === 'HISTORY' && player) {
+        syncChallengeUrl(null);
+        setProfileTab('history');
+        setProfileTabNonce((n) => n + 1);
+        setView('PROFILE');
+        window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+        return;
+      }
+      if (nextView === 'PROFILE') {
+        syncChallengeUrl(null);
+        setProfileTab('overview');
+        setProfileTabNonce((n) => n + 1);
+        setView('PROFILE');
+        window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+        return;
+      }
+      if (nextView === 'ABOUT') {
+        syncChallengeUrl(null);
+        setView('HOW_TO_PLAY');
+        window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+        return;
+      }
       if (nextView !== 'CHALLENGES') {
         syncChallengeUrl(null);
       } else {
@@ -2061,7 +2099,7 @@ export default function App() {
       setView(nextView);
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     },
-    [selectedChallengeId],
+    [player, selectedChallengeId],
   );
 
   const handleOpenChallengesHub = useCallback(() => {
@@ -2092,6 +2130,86 @@ export default function App() {
     setGuestHistory([]);
   }, []);
 
+  useEffect(() => {
+    const evaluateReminders = () => {
+      const now = Date.now();
+      const reminders = getMatchReminders();
+      let candidate: {
+        reminder: MatchReminder;
+        phase: 'soon' | 'open';
+        nowMs: number;
+      } | null = null;
+
+      for (const item of reminders) {
+        if (item.dismissed) continue;
+
+        if (now >= item.startMs && now < item.endMs) {
+          if (!item.notifiedOpen) {
+            updateMatchReminder(item.challengeId, {
+              notifiedOpen: true,
+              notifiedSoon: true,
+            });
+            if (view !== 'PLAYING') {
+              soundFx.playRoundStart();
+            }
+            if (
+              typeof window !== 'undefined' &&
+              'Notification' in window &&
+              window.Notification.permission === 'granted'
+            ) {
+              try {
+                new window.Notification('1v1 Match Window Open!', {
+                  body: `${item.title} is live now (1-hour play window).`,
+                  tag: `sq-open-${item.challengeId}`,
+                });
+              } catch {
+                // Ignore Notification errors inside restricted frames
+              }
+            }
+          }
+          candidate = { reminder: item, phase: 'open', nowMs: now };
+          break;
+        }
+
+        if (now >= item.startMs - REMINDER_LEAD_MS && now < item.startMs) {
+          if (!item.notifiedSoon) {
+            updateMatchReminder(item.challengeId, { notifiedSoon: true });
+            if (view !== 'PLAYING') {
+              soundFx.playTick();
+            }
+            if (
+              typeof window !== 'undefined' &&
+              'Notification' in window &&
+              window.Notification.permission === 'granted'
+            ) {
+              try {
+                new window.Notification('1v1 Match Starting Soon', {
+                  body: `${item.title} starts in ${formatCountdownDuration(item.startMs - now)}.`,
+                  tag: `sq-soon-${item.challengeId}`,
+                });
+              } catch {
+                // Ignore Notification errors inside restricted frames
+              }
+            }
+          }
+          if (!candidate) {
+            candidate = { reminder: item, phase: 'soon', nowMs: now };
+          }
+        }
+      }
+
+      setMatchReminderAlert(candidate);
+    };
+
+    evaluateReminders();
+    const intervalId = window.setInterval(evaluateReminders, 2000);
+    window.addEventListener(REMINDERS_CHANGED_EVENT, evaluateReminders);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener(REMINDERS_CHANGED_EVENT, evaluateReminders);
+    };
+  }, [view]);
+
   if (view === 'PLAYING' && activeQuestions.length > 0) {
     return (
       <GameplayArena
@@ -2114,6 +2232,7 @@ export default function App() {
     <div className="qf-arena-backdrop min-h-[100dvh] flex flex-col bg-[#030712] text-slate-50 pb-16 md:pb-0">
       <TopBar
         currentView={view}
+        activeProfileTab={profileTab}
         player={player}
         zkLogin={zkLogin}
         onChainProfile={onChainProfile}
@@ -2128,6 +2247,70 @@ export default function App() {
         isMuted={isMuted}
         onToggleMute={handleToggleMute}
       />
+
+      {matchReminderAlert &&
+        !(
+          view === 'CHALLENGES' &&
+          selectedChallengeId === matchReminderAlert.reminder.challengeId
+        ) && (
+          <div className="mx-auto w-full max-w-6xl px-4 pt-3 sm:px-6">
+            <div
+              role="status"
+              className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs sm:text-sm ${
+                matchReminderAlert.phase === 'open'
+                  ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-100'
+                  : 'border-amber-400/45 bg-amber-500/15 text-amber-100'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <BellRing className="h-4 w-4 shrink-0" />
+                <div className="min-w-0">
+                  <strong className="font-bold">
+                    {matchReminderAlert.phase === 'open'
+                      ? 'Scheduled Match Open Now!'
+                      : `Match Starts in ${formatCountdownDuration(matchReminderAlert.reminder.startMs - matchReminderAlert.nowMs)}`}
+                  </strong>{' '}
+                  <span className="opacity-90 truncate">
+                    {matchReminderAlert.reminder.title}
+                    {matchReminderAlert.phase === 'open'
+                      ? ` · ${formatCountdownDuration(matchReminderAlert.reminder.endMs - matchReminderAlert.nowMs)} left`
+                      : ''}
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleSelectChallenge(
+                      matchReminderAlert.reminder.challengeId,
+                    );
+                    setView('CHALLENGES');
+                  }}
+                  className="inline-flex min-h-[36px] cursor-pointer items-center justify-center rounded-xl bg-gradient-to-r from-[#4DA2FF] to-[#38BDF8] px-3.5 text-xs font-extrabold text-[#030712] hover:brightness-110 whitespace-nowrap"
+                >
+                  {matchReminderAlert.phase === 'open'
+                    ? 'Open & Play'
+                    : 'View Match'}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Dismiss match reminder"
+                  onClick={() => {
+                    updateMatchReminder(
+                      matchReminderAlert.reminder.challengeId,
+                      { dismissed: true },
+                    );
+                    setMatchReminderAlert(null);
+                  }}
+                  className="inline-flex min-h-[36px] min-w-[36px] cursor-pointer items-center justify-center rounded-xl border border-white/15 bg-[#040915]/70 text-slate-300 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
       {isDiscordEntryBlocked && (
         <DiscordEntryGate
@@ -2246,14 +2429,15 @@ export default function App() {
           />
         )}
 
-      {view === 'HOW_TO_PLAY' && (
+      {(view === 'HOW_TO_PLAY' || view === 'ABOUT') && (
         <HowToPlayScreen
+          questionBankCount={questionBankCount}
           onStartGame={() => void startNewRound()}
           onGoHome={() => handleNavigate('HOME')}
         />
       )}
 
-      {view === 'HISTORY' && (
+      {view === 'HISTORY' && !player && (
         <HistoryScreen
           player={player}
           zkLogin={zkLogin}
@@ -2278,13 +2462,17 @@ export default function App() {
         />
       )}
 
-      {view === 'PROFILE' && (player || zkLogin.authenticated) && (
+      {((view === 'PROFILE' && (player || zkLogin.authenticated)) ||
+        (view === 'HISTORY' && Boolean(player))) && (
         <ProfileScreen
           player={player}
           zkLogin={zkLogin}
           onChainProfile={onChainProfile}
           proverConfigured={zkProverConfigured}
           gasSponsorshipEnabled={gasSponsorEnabled}
+          initialTab={view === 'HISTORY' ? 'history' : profileTab}
+          tabRequestNonce={profileTabNonce}
+          onTabChange={setProfileTab}
           games={persistedGames}
           playerInvite={playerInvite}
           isLoadingHistory={isLoadingHistory}
@@ -2480,13 +2668,6 @@ export default function App() {
         </>
       )}
 
-      {view === 'ABOUT' && (
-        <AboutScreen
-          questionBankCount={questionBankCount}
-          onStartGame={() => void startNewRound()}
-          onGoHowToPlay={() => handleNavigate('HOW_TO_PLAY')}
-        />
-      )}
     </div>
   );
 }

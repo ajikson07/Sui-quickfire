@@ -1,7 +1,9 @@
 import { ArrowRight, BookOpen } from 'lucide-react';
+import { GameLogo } from './GameLogo';
 import { PageHeader, StatBar, SurfacePanel } from './ui/QuickfireUI';
 
 interface HowToPlayScreenProps {
+  questionBankCount?: number;
   onStartGame: () => void;
   onGoHome: () => void;
 }
@@ -21,9 +23,9 @@ const RULES = [
   },
   {
     step: '03',
-    title: 'Five Seconds on the Clock',
+    title: '5-Second Get-Ready & Question Clock',
     detail:
-      'The five-second countdown begins immediately. Once time expires, the question locks automatically.',
+      'Each round opens with a 5-second Sui water countdown to get ready before Question 1. Once a question appears, its 5-second clock starts immediately and locks at zero.',
   },
   {
     step: '04',
@@ -60,17 +62,20 @@ const TIERS = [
 ];
 
 export function HowToPlayScreen({
+  questionBankCount,
   onStartGame,
   onGoHome,
 }: HowToPlayScreenProps) {
+  const bankValue = questionBankCount ? questionBankCount : '250+';
+
   return (
-    <main className="qf-animate-enter mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 sm:py-10">
+    <main className="qf-animate-enter mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 sm:py-10 space-y-6">
       <SurfacePanel accent className="space-y-6">
         <PageHeader
           kickerIcon={<BookOpen className="h-3.5 w-3.5 shrink-0" />}
-          kickerText="ARENA RULES & SCORING"
-          title="How to Play"
-          description="Three options. Five seconds. Ten questions. Everything you need to know before the clock starts."
+          kickerText="RULES, SCORING & PLATFORM INFO"
+          title="Rules & Info"
+          description="Three options, five seconds per question, ten prompts—plus how Sui Quickfire scoring, sign-in, and 1v1 duels work."
           actions={
             <button
               type="button"
@@ -84,12 +89,12 @@ export function HowToPlayScreen({
         />
 
         <StatBar
-          columnsClassName="grid-cols-3"
+          columnsClassName="grid-cols-2 sm:grid-cols-4"
           items={[
             {
-              label: 'Questions',
-              value: '10',
-              sublabel: 'per round',
+              label: 'Round Format',
+              value: '10 × 5s',
+              sublabel: '5s get-ready first',
               valueClassName: 'text-[#4DA2FF]',
             },
             {
@@ -98,10 +103,16 @@ export function HowToPlayScreen({
               sublabel: 'shuffled options',
             },
             {
-              label: 'Timer',
-              value: '5.0s',
-              sublabel: 'per question',
+              label: 'Question Bank',
+              value: bankValue,
+              sublabel: 'verified Sui prompts',
               valueClassName: 'text-sky-300',
+            },
+            {
+              label: 'Rankings',
+              value: 'Sui On-Chain',
+              sublabel: 'zkLogin or guest play',
+              valueClassName: 'text-emerald-400',
             },
           ]}
         />
@@ -128,13 +139,13 @@ export function HowToPlayScreen({
         </ol>
 
         {/* Scoring Tiers */}
-        <div className="space-y-3 pt-2">
+        <div className="space-y-3 pt-1">
           <div>
             <h2 className="font-display text-lg font-bold text-slate-100">
               Round Performance Ranks
             </h2>
             <p className="mt-1 text-xs text-slate-400">
-              Game ranks awarded based on total points out of 1,000. Response speed is tracked separately.
+              Ranks are awarded by points out of 1,000. Response speed is tracked separately.
             </p>
           </div>
           <StatBar
@@ -146,6 +157,59 @@ export function HowToPlayScreen({
               valueClassName: tier.color,
             }))}
           />
+        </div>
+
+        {/* Platform Overview (merged from About) */}
+        <div className="border-t border-white/[0.08] pt-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+            <GameLogo size="sm" alt="SUI QUICKFIRE logo" />
+            <div>
+              <h2 className="font-display text-xl font-bold text-slate-50">
+                About Sui Quickfire
+              </h2>
+              <p className="mt-0.5 text-xs sm:text-sm text-slate-400">
+                A fast-paced Sui ecosystem knowledge competition for community members, holders, and builders.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm text-slate-300 leading-relaxed">
+            <div className="rounded-2xl border border-white/[0.08] bg-[#040915]/85 p-5">
+              <h3 className="font-display text-base font-bold text-slate-100">
+                100% Sui Ecosystem Curriculum
+              </h3>
+              <p className="mt-2 text-xs sm:text-sm text-slate-400 leading-relaxed">
+                {bankValue} questions across 5 categories—covering Sui fundamentals, DeFi, ecosystem protocols (Walrus, DeepBook, Cetus, Suilend, NAVI, Scallop, Bluefin, SuiNS, Seal), digital assets, and technical concepts—with source links on every review.
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-white/[0.08] bg-[#040915]/85 p-5">
+              <h3 className="font-display text-base font-bold text-slate-100">
+                Seamless Sign-In
+              </h3>
+              <p className="mt-2 text-xs sm:text-sm text-slate-400 leading-relaxed">
+                Play immediately as a guest, sign in with zkLogin for a dedicated Sui address and automatic on-chain score recording, or optionally link Discord to carry your handle across devices.
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-white/[0.08] bg-[#040915]/85 p-5">
+              <h3 className="font-display text-base font-bold text-slate-100">
+                On-Chain &amp; Club Leaderboards
+              </h3>
+              <p className="mt-2 text-xs sm:text-sm text-slate-400 leading-relaxed">
+                zkLogin rounds record directly to the Sui leaderboard contract, while All Players rankings track every verified account across all-time and weekly resets.
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-white/[0.08] bg-[#040915]/85 p-5">
+              <h3 className="font-display text-base font-bold text-slate-100">
+                Head-to-Head 1v1 Duels
+              </h3>
+              <p className="mt-2 text-xs sm:text-sm text-slate-400 leading-relaxed">
+                Challenge friends with identical 10-question sets—either settled on Sui via On-Chain Duels or shared instantly through Friend Match links and posters.
+              </p>
+            </div>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 pt-2">

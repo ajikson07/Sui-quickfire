@@ -984,7 +984,8 @@ export function createGamesRouter(): Router {
           return;
         }
         res.status(409).json({
-          error: 'Schedule can only be updated while the challenge is pending or accepted.',
+          error:
+            'Schedule can only be updated while the challenge is pending or accepted and before either player begins.',
         });
         return;
       }
@@ -1153,6 +1154,14 @@ export function createGamesRouter(): Router {
         if (started.reason === 'already_completed') {
           res.status(409).json({
             error: 'This challenge has already been completed.',
+          });
+          return;
+        }
+        if (started.reason === 'not_started_yet') {
+          res.status(409).json({
+            error: started.opensAt
+              ? `This scheduled match opens at ${new Date(started.opensAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}.`
+              : 'This scheduled match has not opened yet.',
           });
           return;
         }

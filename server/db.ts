@@ -198,6 +198,7 @@ const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 14; // 14 days
 const OAUTH_STATE_TTL_MS = 1000 * 60 * 10; // 10 minutes
 const EXCHANGE_CODE_TTL_MS = 1000 * 60 * 2; // 2 minutes
 const CHALLENGE_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+export const SCHEDULED_CHALLENGE_GRACE_WINDOW_MS = 1000 * 60 * 60; // 1 hour
 
 let dbInstance: DatabaseSync | null = null;
 let dbInstancePath: string | null = null;
@@ -412,6 +413,14 @@ function initSchema(db: DatabaseSync): void {
 
     CREATE INDEX IF NOT EXISTS idx_challenge_attempts_challenge
       ON challenge_attempts(challenge_id);
+
+    CREATE TABLE IF NOT EXISTS onchain_challenge_schedules (
+      challenge_id TEXT PRIMARY KEY,
+      creator_address TEXT NOT NULL,
+      scheduled_at_ms INTEGER NOT NULL,
+      window_ends_at_ms INTEGER NOT NULL,
+      created_at TEXT NOT NULL
+    );
 
     CREATE TABLE IF NOT EXISTS invites (
       code TEXT PRIMARY KEY,
@@ -2442,12 +2451,55 @@ export function getPlayerGameDetail(
 // ---------------------------------------------------------------------------
 
 function expireStaleChallenges(db: DatabaseSync, nowIso: string): void {
-  db.prepare(
+  const staleRows = db
+    .prepare(
+      `SELECT id, creator_player_id, opponent_player_id, status, expires_at
+       FROM challenges
+       WHERE status IN ('pending', 'accepted')
+         AND expires_at <= ?`,
+    )
+    .all(nowIso) as unknown as Array<{
+    id: string;
+    creator_player_id: string;
+    opponent_player_id: string | null;
+    status: string;
+    expires_at: string;
+  }>;
+
+  if (staleRows.length === 0) return;
+
+  const findAttemptsStmt = db.prepare(
+    'SELECT player_id FROM challenge_attempts WHERE challenge_id = ?',
+  );
+  const completeForfeitStmt = db.prepare(
+    `UPDATE challenges
+     SET status = 'completed', completed_at = ?
+     WHERE id = ? AND status IN ('pending', 'accepted')`,
+  );
+  const expireStmt = db.prepare(
     `UPDATE challenges
      SET status = 'expired'
-     WHERE status IN ('pending', 'accepted')
-       AND expires_at <= ?`,
-  ).run(nowIso);
+     WHERE id = ? AND status IN ('pending', 'accepted')`,
+  );
+
+  for (const row of staleRows) {
+    const attempts = findAttemptsStmt.all(row.id) as unknown as Array<{
+      player_id: string;
+    }>;
+    const creatorPlayed = attempts.some(
+      (a) => a.player_id === row.creator_player_id,
+    );
+    const opponentPlayed = Boolean(
+      row.opponent_player_id &&
+        attempts.some((a) => a.player_id === row.opponent_player_id),
+    );
+
+    if (row.opponent_player_id && creatorPlayed !== opponentPlayed) {
+      completeForfeitStmt.run(row.expires_at, row.id);
+    } else {
+      expireStmt.run(row.id);
+    }
+  }
 }
 
 function getPublicIdentityById(
@@ -2497,7 +2549,11 @@ function toChallengeAttemptSummary(
 function determineChallengeWinner(
   creatorAttempt: ChallengeAttemptRow | undefined,
   opponentAttempt: ChallengeAttemptRow | undefined,
+  status: ChallengeStatus,
 ): 'creator' | 'opponent' | 'tie' | null {
+  if (status !== 'completed') return null;
+  if (creatorAttempt && !opponentAttempt) return 'creator';
+  if (!creatorAttempt && opponentAttempt) return 'opponent';
   if (!creatorAttempt || !opponentAttempt) return null;
   if (creatorAttempt.final_score > opponentAttempt.final_score) return 'creator';
   if (opponentAttempt.final_score > creatorAttempt.final_score) return 'opponent';
@@ -2578,6 +2634,20 @@ function buildChallengeSummaryAndDetail(
   const status = row.status as ChallengeStatus;
   const bothCompleted =
     status === 'completed' && Boolean(creatorAttempt && opponentAttempt);
+  const forfeitWinner: 'creator' | 'opponent' | null =
+    status === 'completed' && Boolean(creatorAttempt) !== Boolean(opponentAttempt)
+      ? creatorAttempt
+        ? 'creator'
+        : 'opponent'
+      : null;
+
+  const scheduledAtMs = row.scheduled_at ? Date.parse(row.scheduled_at) : NaN;
+  const hasValidSchedule = Number.isFinite(scheduledAtMs);
+  const scheduledWindowEndsAt = hasValidSchedule
+    ? new Date(scheduledAtMs + SCHEDULED_CHALLENGE_GRACE_WINDOW_MS).toISOString()
+    : null;
+  const nowMs = Date.now();
+  const isWaitingForScheduleOpen = hasValidSchedule && nowMs < scheduledAtMs;
 
   const viewerRole: ChallengeSummary['viewerRole'] = !viewerPlayerId
     ? 'guest'
@@ -2604,15 +2674,15 @@ function buildChallengeSummaryAndDetail(
   const viewerStarted = Boolean(viewerActiveSession) || viewerCompleted;
 
   // CRITICAL FAIRNESS & PRIVACY RULE:
-  // Never reveal one player's score or answers to the other participant until BOTH complete!
+  // Never reveal one player's score or answers to the other participant until completed!
   const creatorSummary = creatorAttempt
-    ? bothCompleted || viewerRole === 'creator'
+    ? status === 'completed' || viewerRole === 'creator'
       ? toChallengeAttemptSummary(creatorAttempt)
       : null
     : null;
 
   const opponentSummary = opponentAttempt
-    ? bothCompleted || viewerRole === 'opponent'
+    ? status === 'completed' || viewerRole === 'opponent'
       ? toChallengeAttemptSummary(opponentAttempt)
       : null
     : null;
@@ -2630,7 +2700,8 @@ function buildChallengeSummaryAndDetail(
     status !== 'declined' &&
     status !== 'completed' &&
     (viewerRole === 'creator' || viewerRole === 'opponent') &&
-    !viewerStarted;
+    !viewerStarted &&
+    !isWaitingForScheduleOpen;
 
   return {
     id: row.id,
@@ -2643,6 +2714,7 @@ function buildChallengeSummaryAndDetail(
     createdAt: row.created_at,
     acceptedAt: row.accepted_at,
     scheduledAt: row.scheduled_at ?? null,
+    scheduledWindowEndsAt,
     completedAt: row.completed_at,
     expiresAt: row.expires_at,
     creator,
@@ -2652,9 +2724,8 @@ function buildChallengeSummaryAndDetail(
     viewerRole,
     viewerStarted,
     viewerCompleted,
-    winner: bothCompleted
-      ? determineChallengeWinner(creatorAttempt, opponentAttempt)
-      : null,
+    winner: determineChallengeWinner(creatorAttempt, opponentAttempt, status),
+    forfeitWinner,
     creatorSummary,
     opponentSummary,
     requiresAuth: !viewerPlayerId,
@@ -2682,8 +2753,12 @@ export function createChallenge(params: {
   const id = `chl_${crypto.randomBytes(6).toString('hex')}`;
   const now = Date.now();
   const createdAt = new Date(now).toISOString();
+  const scheduledMs = params.scheduledAtIso ? Date.parse(params.scheduledAtIso) : NaN;
   const expiresAt =
-    params.expiresAtIso ?? new Date(now + CHALLENGE_TTL_MS).toISOString();
+    params.expiresAtIso ??
+    (Number.isFinite(scheduledMs)
+      ? new Date(scheduledMs + SCHEDULED_CHALLENGE_GRACE_WINDOW_MS).toISOString()
+      : new Date(now + CHALLENGE_TTL_MS).toISOString());
   const questionIds = params.presentedQuestions.map((q) => q.id);
 
   db.prepare(
@@ -2734,10 +2809,29 @@ export function updateChallengeSchedule(
     return { ok: false, reason: 'invalid_status' };
   }
 
-  db.prepare('UPDATE challenges SET scheduled_at = ? WHERE id = ?').run(
-    scheduledAtIso,
-    challengeId,
-  );
+  const existingAttempt = db
+    .prepare('SELECT id FROM challenge_attempts WHERE challenge_id = ? LIMIT 1')
+    .get(challengeId) as { id: string } | undefined;
+  const existingSession = db
+    .prepare('SELECT id FROM active_game_sessions WHERE challenge_id = ? LIMIT 1')
+    .get(challengeId) as { id: string } | undefined;
+  if (existingAttempt || existingSession) {
+    return { ok: false, reason: 'invalid_status' };
+  }
+
+  const scheduledMs = scheduledAtIso ? Date.parse(scheduledAtIso) : NaN;
+  const nextExpiresAt = Number.isFinite(scheduledMs)
+    ? new Date(scheduledMs + SCHEDULED_CHALLENGE_GRACE_WINDOW_MS).toISOString()
+    : new Date(
+        Math.max(
+          Date.parse(row.created_at) + CHALLENGE_TTL_MS,
+          Date.now() + 1000 * 60 * 60 * 24,
+        ),
+      ).toISOString();
+
+  db.prepare(
+    'UPDATE challenges SET scheduled_at = ?, expires_at = ? WHERE id = ?',
+  ).run(scheduledAtIso, nextExpiresAt, challengeId);
 
   const refreshed = db
     .prepare('SELECT * FROM challenges WHERE id = ?')
@@ -2746,6 +2840,117 @@ export function updateChallengeSchedule(
     ok: true,
     challenge: buildChallengeSummaryAndDetail(db, refreshed, playerId),
   };
+}
+
+export interface OnChainChallengeScheduleRecord {
+  challengeId: string;
+  creatorAddress: string;
+  scheduledAtMs: number;
+  windowEndsAtMs: number;
+  createdAt: string;
+}
+
+export function upsertOnChainChallengeSchedule(params: {
+  challengeId: string;
+  creatorAddress: string;
+  scheduledAtMs: number;
+  windowEndsAtMs?: number;
+}): OnChainChallengeScheduleRecord {
+  const db = getDb();
+  const normalizedId = params.challengeId.trim().toLowerCase();
+  const normalizedCreator = params.creatorAddress.trim().toLowerCase();
+  const windowEndsAtMs =
+    params.windowEndsAtMs ??
+    params.scheduledAtMs + SCHEDULED_CHALLENGE_GRACE_WINDOW_MS;
+  const createdAt = new Date().toISOString();
+
+  db.prepare(
+    `INSERT INTO onchain_challenge_schedules (
+      challenge_id, creator_address, scheduled_at_ms, window_ends_at_ms, created_at
+    ) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(challenge_id) DO UPDATE SET
+      scheduled_at_ms = excluded.scheduled_at_ms,
+      window_ends_at_ms = excluded.window_ends_at_ms`,
+  ).run(
+    normalizedId,
+    normalizedCreator,
+    params.scheduledAtMs,
+    windowEndsAtMs,
+    createdAt,
+  );
+
+  return {
+    challengeId: normalizedId,
+    creatorAddress: normalizedCreator,
+    scheduledAtMs: params.scheduledAtMs,
+    windowEndsAtMs,
+    createdAt,
+  };
+}
+
+export function getOnChainChallengeSchedule(
+  challengeId: string,
+): OnChainChallengeScheduleRecord | null {
+  const db = getDb();
+  const normalizedId = challengeId.trim().toLowerCase();
+  const row = db
+    .prepare(
+      `SELECT challenge_id, creator_address, scheduled_at_ms, window_ends_at_ms, created_at
+       FROM onchain_challenge_schedules
+       WHERE challenge_id = ?`,
+    )
+    .get(normalizedId) as
+    | {
+        challenge_id: string;
+        creator_address: string;
+        scheduled_at_ms: number;
+        window_ends_at_ms: number;
+        created_at: string;
+      }
+    | undefined;
+  if (!row) return null;
+  return {
+    challengeId: row.challenge_id,
+    creatorAddress: row.creator_address,
+    scheduledAtMs: Number(row.scheduled_at_ms),
+    windowEndsAtMs: Number(row.window_ends_at_ms),
+    createdAt: row.created_at,
+  };
+}
+
+export function getOnChainChallengeSchedulesByIds(
+  challengeIds: string[],
+): Map<string, OnChainChallengeScheduleRecord> {
+  const map = new Map<string, OnChainChallengeScheduleRecord>();
+  const normalized = Array.from(
+    new Set(challengeIds.map((id) => id.trim().toLowerCase()).filter(Boolean)),
+  );
+  if (normalized.length === 0) return map;
+  const db = getDb();
+  const placeholders = normalized.map(() => '?').join(', ');
+  const rows = db
+    .prepare(
+      `SELECT challenge_id, creator_address, scheduled_at_ms, window_ends_at_ms, created_at
+       FROM onchain_challenge_schedules
+       WHERE challenge_id IN (${placeholders})`,
+    )
+    .all(...normalized) as unknown as Array<{
+    challenge_id: string;
+    creator_address: string;
+    scheduled_at_ms: number;
+    window_ends_at_ms: number;
+    created_at: string;
+  }>;
+  for (const row of rows) {
+    map.set(row.challenge_id, {
+      challengeId: row.challenge_id,
+      creatorAddress: row.creator_address,
+      scheduledAtMs: Number(row.scheduled_at_ms),
+      windowEndsAtMs: Number(row.window_ends_at_ms),
+      createdAt: row.created_at,
+    });
+  }
+  return map;
 }
 
 export function getChallengeDetailForViewer(
@@ -2920,7 +3125,9 @@ export function startChallengeAttempt(
         | 'declined'
         | 'forbidden'
         | 'already_completed'
-        | 'already_attempted';
+        | 'already_attempted'
+        | 'not_started_yet';
+      opensAt?: string;
     } {
   const db = getDb();
   const now = Date.now();
@@ -2959,6 +3166,18 @@ export function startChallengeAttempt(
     ) {
       db.exec('ROLLBACK;');
       return { ok: false, reason: 'forbidden' };
+    }
+
+    if (row.scheduled_at) {
+      const opensAtMs = Date.parse(row.scheduled_at);
+      if (Number.isFinite(opensAtMs) && now < opensAtMs) {
+        db.exec('ROLLBACK;');
+        return {
+          ok: false,
+          reason: 'not_started_yet',
+          opensAt: row.scheduled_at,
+        };
+      }
     }
 
     const existingAttempt = db

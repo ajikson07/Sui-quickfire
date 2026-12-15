@@ -286,7 +286,7 @@ export function ShareChallengeModal({
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200"
             >
               <Calendar className="h-3.5 w-3.5 text-[#4DA2FF]" />
-              <span>Optional Match Date &amp; Time</span>
+              <span>Match Date &amp; Time (1-hour play window)</span>
             </label>
             {posterParams.scheduledAt && (
               <button

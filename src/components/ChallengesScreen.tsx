@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   ArrowRight,
   Award,
+  Bell,
+  BellRing,
   Calendar,
   Check,
   CheckCircle2,
@@ -27,13 +29,24 @@ import {
   fetchOnChainChallenges,
   fetchPlayerChallenges,
   prepareOnChainChallenge,
+  scheduleOnChainChallenge,
   updateChallengeSchedule,
 } from '../api/client';
 import {
-  getSuiTestnetObjectUrl,
   getSuiTestnetTxUrl,
   shortenSuiAddress,
 } from '../sui/constants';
+import {
+  buildGoogleCalendarUrl,
+  CHALLENGE_GRACE_WINDOW_MS,
+  formatCountdownDuration,
+  formatWindowRange,
+  getMatchReminders,
+  REMINDERS_CHANGED_EVENT,
+  removeMatchReminder,
+  saveMatchReminder,
+} from '../utils/challengeSchedule';
+import { CreateChallengeModal } from './CreateChallengeModal';
 import {
   buildAcceptChallengeTx,
   buildClaimChallengeWinBadgeTx,
@@ -137,6 +150,254 @@ function formatStatusLabel(status: ChallengeSummary['status']): {
   }
 }
 
+function canViewerShareChallengeGraphic(
+  status: ChallengeSummary['status'],
+  viewerRole:
+    | ChallengeSummary['viewerRole']
+    | OnChainChallengeDetail['viewerRole'],
+): boolean {
+  if (status === 'pending') {
+    return viewerRole === 'creator';
+  }
+  if (status === 'accepted' || status === 'completed') {
+    return viewerRole === 'creator' || viewerRole === 'opponent';
+  }
+  return false;
+}
+
+interface ScheduledMatchWindowCardProps {
+  challengeId: string;
+  title: string;
+  shareUrl: string;
+  startMs: number;
+  endMs: number;
+  nowMs: number;
+  status: ChallengeSummary['status'];
+  viewerHasPlayed?: boolean;
+  forfeitWinner?: 'creator' | 'opponent' | null;
+  winnerName?: string | null;
+}
+
+function ScheduledMatchWindowCard({
+  challengeId,
+  title,
+  shareUrl,
+  startMs,
+  endMs,
+  nowMs,
+  status,
+  viewerHasPlayed = false,
+  forfeitWinner,
+  winnerName,
+}: ScheduledMatchWindowCardProps) {
+  const windowLabel = formatWindowRange(startMs, endMs);
+  const isBeforeStart = nowMs < startMs;
+  const isWindowOpen = nowMs >= startMs && nowMs < endMs;
+  const isActive = status === 'pending' || status === 'accepted';
+  const [isReminderSet, setIsReminderSet] = useState<boolean>(() =>
+    getMatchReminders().some((r) => r.challengeId === challengeId),
+  );
+  const [notifPermission, setNotifPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() =>
+    typeof window !== 'undefined' && 'Notification' in window
+      ? window.Notification.permission
+      : 'unsupported',
+  );
+
+  useEffect(() => {
+    const sync = () => {
+      setIsReminderSet(
+        getMatchReminders().some((r) => r.challengeId === challengeId),
+      );
+      if (typeof window !== 'undefined' && 'Notification' in window) {
+        setNotifPermission(window.Notification.permission);
+      }
+    };
+    sync();
+    window.addEventListener(REMINDERS_CHANGED_EVENT, sync);
+    return () => window.removeEventListener(REMINDERS_CHANGED_EVENT, sync);
+  }, [challengeId]);
+
+  useEffect(() => {
+    if ((!isActive || viewerHasPlayed) && isReminderSet) {
+      removeMatchReminder(challengeId);
+    }
+  }, [challengeId, isActive, isReminderSet, viewerHasPlayed]);
+
+  const googleCalendarUrl = buildGoogleCalendarUrl({
+    title,
+    description: `1v1 Sui Quickfire Match (1-hour play window: ${windowLabel})`,
+    url: shareUrl,
+    startMs,
+    endMs,
+  });
+
+  const handleToggleReminder = async () => {
+    if (isReminderSet) {
+      removeMatchReminder(challengeId);
+      setIsReminderSet(false);
+      return;
+    }
+
+    saveMatchReminder({
+      challengeId,
+      title,
+      url: shareUrl,
+      startMs,
+      endMs,
+    });
+    setIsReminderSet(true);
+
+    if (
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      window.Notification.permission === 'default'
+    ) {
+      try {
+        const result = await window.Notification.requestPermission();
+        setNotifPermission(result);
+      } catch {
+        // Ignore restricted iframe permission errors; in-app reminder still works
+      }
+    }
+  };
+
+  if (status === 'completed' && forfeitWinner) {
+    return (
+      <div className="rounded-2xl border border-emerald-400/35 bg-emerald-500/[0.08] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-1">
+          <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-300">
+            <Trophy className="h-3.5 w-3.5" />
+            <span>Forfeit Win · 1-Hour Window Expired</span>
+          </div>
+          <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+            <strong className="text-white">{winnerName || 'Winner'}</strong>{' '}
+            completed the match within the scheduled window while the opponent
+            did not show up.
+          </p>
+          <div className="text-[11px] font-mono text-slate-400 tabular-nums">
+            Window: {windowLabel}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isActive) {
+    return (
+      <div className="rounded-2xl border border-white/[0.1] bg-[#040915]/85 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 text-xs text-slate-300">
+          <Calendar className="h-4 w-4 text-[#4DA2FF] shrink-0" />
+          <div>
+            <span className="font-semibold text-slate-100">
+              Scheduled 1-Hour Window:
+            </span>{' '}
+            <span className="font-mono tabular-nums">{windowLabel}</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (isBeforeStart) {
+    return (
+      <div className="rounded-2xl border border-amber-400/35 bg-amber-500/[0.08] p-4 sm:p-5 space-y-3">
+        <div className="space-y-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-300">
+            <Clock className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              Play Locked · Starts in{' '}
+              <span className="font-mono tabular-nums">
+                {formatCountdownDuration(startMs - nowMs)}
+              </span>
+            </span>
+          </div>
+          <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+            Scheduled window:{' '}
+            <strong className="font-mono text-white tabular-nums">
+              {windowLabel}
+            </strong>
+            . Both players get a 1-hour grace window once the match opens.
+          </p>
+          {isReminderSet && (
+            <p className="text-[11px] text-emerald-300">
+              {notifPermission === 'granted'
+                ? 'Browser notification + in-app alert armed for 10m before start and match open.'
+                : 'In-app sound & alert armed for 10m before start and match open.'}
+            </p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleToggleReminder()}
+            className={`inline-flex min-h-[40px] shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border px-3.5 text-xs font-bold whitespace-nowrap transition-colors ${
+              isReminderSet
+                ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                : 'border-amber-300/45 bg-amber-400/15 text-amber-100 hover:bg-amber-400/25'
+            }`}
+          >
+            {isReminderSet ? (
+              <BellRing className="h-3.5 w-3.5" />
+            ) : (
+              <Bell className="h-3.5 w-3.5" />
+            )}
+            <span>{isReminderSet ? 'Reminder Set' : 'Remind Me'}</span>
+          </button>
+
+          <a
+            href={googleCalendarUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-2 rounded-xl border border-[#4DA2FF]/45 bg-[#081020] px-3.5 text-xs font-bold text-[#7CC0FF] hover:border-[#4DA2FF] hover:text-white whitespace-nowrap"
+          >
+            <Calendar className="h-3.5 w-3.5" />
+            <span>Add to Google Calendar</span>
+            <ExternalLink className="h-3 w-3 opacity-80" />
+          </a>
+        </div>
+      </div>
+    );
+  }
+
+  if (isWindowOpen) {
+    return (
+      <div className="rounded-2xl border border-emerald-400/35 bg-emerald-500/[0.08] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-300">
+            <Clock className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              Match Window Open ·{' '}
+              <span className="font-mono tabular-nums">
+                {formatCountdownDuration(endMs - nowMs)} left
+              </span>
+            </span>
+          </div>
+          <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+            {viewerHasPlayed
+              ? `You completed your round. Waiting for opponent before the 1-hour window closes (${windowLabel}).`
+              : `1-hour play window (${windowLabel}). Complete your round before the deadline to avoid forfeiting.`}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-2xl border border-rose-500/35 bg-rose-500/[0.08] p-4 sm:p-5 space-y-1">
+      <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-rose-300">
+        <Clock className="h-3.5 w-3.5" />
+        <span>1-Hour Window Closed</span>
+      </div>
+      <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+        The scheduled window ({windowLabel}) has ended.
+      </p>
+    </div>
+  );
+}
+
 export function ChallengesScreen({
   player,
   zkLogin,
@@ -193,7 +454,6 @@ export function ChallengesScreen({
   const [error, setError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [shareNote, setShareNote] = useState<string | null>(null);
-  const [friendScheduleInput, setFriendScheduleInput] = useState('');
   const [shareModalTarget, setShareModalTarget] = useState<{
     posterParams: Omit<RenderChallengePosterParams, 'format'>;
     canEditSchedule: boolean;
@@ -201,7 +461,7 @@ export function ChallengesScreen({
   } | null>(null);
 
   // -------------------------------------------------------------------------
-  // Sui Testnet On-Chain 1v1 Challenge State
+  // On-Chain 1v1 Challenge State
   // -------------------------------------------------------------------------
   const [onChainChallenges, setOnChainChallenges] = useState<
     OnChainChallengeDetail[]
@@ -210,7 +470,6 @@ export function ChallengesScreen({
   const [onChainDetail, setOnChainDetail] =
     useState<OnChainChallengeDetail | null>(null);
   const [isLoadingOnChainDetail, setIsLoadingOnChainDetail] = useState(false);
-  const [targetOpponentInput, setTargetOpponentInput] = useState('');
   const [onChainBusyAction, setOnChainBusyAction] = useState<string | null>(
     null,
   );
@@ -218,6 +477,18 @@ export function ChallengesScreen({
   const [onChainSuccessDigest, setOnChainSuccessDigest] = useState<
     string | null
   >(null);
+  const [createModalMode, setCreateModalMode] = useState<
+    'onchain' | 'friend' | null
+  >(null);
+  const [createModalError, setCreateModalError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const loadList = useCallback(async () => {
     if (!player) {
@@ -438,7 +709,9 @@ export function ChallengesScreen({
               }
             : null,
         winner: item.winner,
-        scheduledAt: null,
+        scheduledAt: item.scheduledAtMs
+          ? new Date(item.scheduledAtMs).toISOString()
+          : null,
         shareUrl: buildShareUrl(item.challengeId),
         questionCount: item.questionIds.length || 10,
         secondsPerQuestion: 5,
@@ -507,7 +780,12 @@ export function ChallengesScreen({
     setChallenges((prev) =>
       prev.map((row) =>
         row.id === challenge.id
-          ? { ...row, scheduledAt: challenge.scheduledAt }
+          ? {
+              ...row,
+              scheduledAt: challenge.scheduledAt,
+              scheduledWindowEndsAt: challenge.scheduledWindowEndsAt,
+              expiresAt: challenge.expiresAt,
+            }
           : row,
       ),
     );
@@ -525,36 +803,43 @@ export function ChallengesScreen({
   };
 
   // Friend Off-Chain Handlers
-  const handleCreateChallenge = async () => {
+  const handleCreateChallenge = async (scheduledAtIso: string | null) => {
     if (discordEntryBlocked) {
       onRequireDiscordSetup?.();
       return;
     }
     setError(null);
-    let scheduledAt: string | null = null;
-    if (friendScheduleInput.trim()) {
-      const parsed = new Date(friendScheduleInput.trim());
-      if (Number.isNaN(parsed.getTime())) {
-        setError('Please enter a valid scheduled date and time, or leave it blank.');
-        return;
-      }
-      if (parsed.getTime() < Date.now() - 60_000) {
-        setError('Match schedule must be in the future.');
-        return;
-      }
-      scheduledAt = parsed.toISOString();
-    }
-
+    setCreateModalError(null);
     setIsCreating(true);
     try {
-      const { challenge } = await createFriendChallenge({ scheduledAt });
-      setFriendScheduleInput('');
+      const { challenge } = await createFriendChallenge({
+        scheduledAt: scheduledAtIso,
+      });
+      if (challenge.scheduledAt) {
+        const startMs = Date.parse(challenge.scheduledAt);
+        if (Number.isFinite(startMs) && startMs > Date.now()) {
+          const endMs = challenge.scheduledWindowEndsAt
+            ? Date.parse(challenge.scheduledWindowEndsAt)
+            : startMs + CHALLENGE_GRACE_WINDOW_MS;
+          saveMatchReminder({
+            challengeId: challenge.id,
+            title: `SUI QUICKFIRE Match: ${challenge.creator.effectiveDisplayName}`,
+            url: buildShareUrl(challenge.id),
+            startMs,
+            endMs: Number.isFinite(endMs)
+              ? endMs
+              : startMs + CHALLENGE_GRACE_WINDOW_MS,
+          });
+        }
+      }
       setDetail(challenge);
+      setCreateModalMode(null);
       onSelectChallenge(challenge.id);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Unable to create challenge.',
-      );
+      const msg =
+        err instanceof Error ? err.message : 'Unable to create challenge.';
+      setError(msg);
+      setCreateModalError(msg);
     } finally {
       setIsCreating(false);
     }
@@ -569,6 +854,23 @@ export function ChallengesScreen({
     setIsAccepting(true);
     try {
       const { challenge } = await acceptFriendChallenge(challengeId);
+      if (challenge.scheduledAt) {
+        const startMs = Date.parse(challenge.scheduledAt);
+        if (Number.isFinite(startMs) && startMs > Date.now()) {
+          const endMs = challenge.scheduledWindowEndsAt
+            ? Date.parse(challenge.scheduledWindowEndsAt)
+            : startMs + CHALLENGE_GRACE_WINDOW_MS;
+          saveMatchReminder({
+            challengeId: challenge.id,
+            title: `SUI QUICKFIRE Match: ${challenge.creator.effectiveDisplayName}${challenge.opponent ? ` vs ${challenge.opponent.effectiveDisplayName}` : ''}`,
+            url: buildShareUrl(challenge.id),
+            startMs,
+            endMs: Number.isFinite(endMs)
+              ? endMs
+              : startMs + CHALLENGE_GRACE_WINDOW_MS,
+          });
+        }
+      }
       setDetail(challenge);
     } catch (err) {
       setError(
@@ -640,7 +942,9 @@ export function ChallengesScreen({
     zkLogin.suiAddress,
   ]);
 
-  const handleCreateOnChainChallenge = async () => {
+  const handleCreateOnChainChallenge = async (
+    scheduledAtIso: string | null,
+  ) => {
     if (discordEntryBlocked) {
       onRequireDiscordSetup?.();
       return;
@@ -650,47 +954,93 @@ export function ChallengesScreen({
       return;
     }
 
-    const trimmedTarget = targetOpponentInput.trim();
-    if (trimmedTarget && !/^0x[a-fA-F0-9]{1,64}$/.test(trimmedTarget)) {
-      setOnChainError(
-        'Optional opponent Sui address must be a valid 0x-prefixed hex address.',
-      );
-      return;
-    }
-
     setOnChainError(null);
+    setCreateModalError(null);
     setOnChainSuccessDigest(null);
     setOnChainBusyAction('create');
     try {
+      const previousIds = new Set(onChainChallenges.map((c) => c.challengeId));
       const profileId = await ensureOnChainProfileId();
       const prepared = await prepareOnChainChallenge();
       const tx = buildCreateChallengeTx({
         creatorProfileId: profileId,
         questionIds: prepared.questionIds,
         bankVersion: prepared.bankVersion,
-        targetOpponent: trimmedTarget || null,
+        targetOpponent: null,
       });
       const { digest } = await executeZkLoginTransaction({
         tx,
         senderAddress: zkLogin.suiAddress,
       });
       setOnChainSuccessDigest(digest);
-      setTargetOpponentInput('');
 
-      const listRes = await fetchOnChainChallenges(zkLogin.suiAddress);
-      setOnChainChallenges(listRes.challenges);
-      const newest = listRes.challenges.find(
-        (c) => c.creator.toLowerCase() === zkLogin.suiAddress?.toLowerCase(),
-      );
+      let latestChallenges: OnChainChallengeDetail[] = [];
+      let newest: OnChainChallengeDetail | undefined;
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        if (attempt > 0) {
+          await new Promise((r) => setTimeout(r, 700));
+        }
+        const listRes = await fetchOnChainChallenges(zkLogin.suiAddress);
+        latestChallenges = listRes.challenges;
+        newest =
+          latestChallenges.find(
+            (c) =>
+              c.creator.toLowerCase() === zkLogin.suiAddress?.toLowerCase() &&
+              !previousIds.has(c.challengeId),
+          ) ??
+          latestChallenges.find(
+            (c) =>
+              c.creator.toLowerCase() === zkLogin.suiAddress?.toLowerCase(),
+          );
+        if (newest && !previousIds.has(newest.challengeId)) break;
+      }
+
+      if (newest && scheduledAtIso) {
+        try {
+          const scheduledRes = await scheduleOnChainChallenge(
+            newest.challengeId,
+            scheduledAtIso,
+          );
+          newest = scheduledRes.challenge;
+          latestChallenges = latestChallenges.map((c) =>
+            c.challengeId === newest!.challengeId ? newest! : c,
+          );
+          if (newest.scheduledAtMs && newest.scheduledAtMs > Date.now()) {
+            saveMatchReminder({
+              challengeId: newest.challengeId,
+              title: `SUI QUICKFIRE Duel: ${
+                newest.creatorDisplayName ||
+                shortenSuiAddress(newest.creator, 4, 8)
+              }`,
+              url: buildShareUrl(newest.challengeId),
+              startMs: newest.scheduledAtMs,
+              endMs:
+                newest.windowEndsAtMs ??
+                newest.scheduledAtMs + CHALLENGE_GRACE_WINDOW_MS,
+            });
+          }
+        } catch (schedErr) {
+          setOnChainError(
+            schedErr instanceof Error
+              ? `Duel created, but schedule was not saved: ${schedErr.message}`
+              : 'Duel created, but schedule could not be saved.',
+          );
+        }
+      }
+
+      setOnChainChallenges(latestChallenges);
+      setCreateModalMode(null);
       if (newest) {
+        setOnChainDetail(newest);
         onSelectChallenge(newest.challengeId);
       }
     } catch (err) {
-      setOnChainError(
+      const msg =
         err instanceof Error
           ? err.message
-          : 'Unable to create on-chain challenge.',
-      );
+          : 'Unable to create on-chain challenge.';
+      setOnChainError(msg);
+      setCreateModalError(msg);
     } finally {
       setOnChainBusyAction(null);
     }
@@ -719,6 +1069,24 @@ export function ChallengesScreen({
         senderAddress: zkLogin.suiAddress,
       });
       setOnChainSuccessDigest(digest);
+      if (
+        onChainDetail?.challengeId === challengeId &&
+        onChainDetail.scheduledAtMs &&
+        onChainDetail.scheduledAtMs > Date.now()
+      ) {
+        saveMatchReminder({
+          challengeId,
+          title: `SUI QUICKFIRE Duel: ${
+            onChainDetail.creatorDisplayName ||
+            shortenSuiAddress(onChainDetail.creator, 4, 8)
+          }`,
+          url: buildShareUrl(challengeId),
+          startMs: onChainDetail.scheduledAtMs,
+          endMs:
+            onChainDetail.windowEndsAtMs ??
+            onChainDetail.scheduledAtMs + CHALLENGE_GRACE_WINDOW_MS,
+        });
+      }
       await loadOnChainDetail(challengeId);
     } catch (err) {
       setOnChainError(
@@ -904,10 +1272,8 @@ export function ChallengesScreen({
                     ? ` vs ${onChainDetail.opponentDisplayName || `Sui ${shortenSuiAddress(onChainDetail.opponent, 4, 8)}`}`
                     : ' issued an On-Chain 1v1 Challenge'}
                 </h1>
-                <p className="mt-1.5 text-xs text-slate-400 font-mono break-all">
-                  Object {shortenSuiAddress(onChainDetail.challengeId, 4, 8)} ·{' '}
-                  {onChainDetail.questionIds.length} committed questions · Bank{' '}
-                  {onChainDetail.bankVersion} · Expires{' '}
+                <p className="mt-1.5 text-xs text-slate-400 font-mono">
+                  {onChainDetail.questionIds.length} questions · Expires{' '}
                   {formatDateTime(onChainDetail.expiresAtMs)}
                 </p>
               </div>
@@ -924,20 +1290,7 @@ export function ChallengesScreen({
                     <span>Create Share Image</span>
                   </button>
                 )}
-                <a
-                  href={getSuiTestnetObjectUrl(onChainDetail.challengeId)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-[#4DA2FF]/35 bg-[#4DA2FF]/15 px-3.5 text-xs font-semibold text-[#7CC0FF] hover:bg-[#4DA2FF]/25 transition-colors whitespace-nowrap"
-                >
-                  <span>Suiscan Object</span>
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </a>
               </div>
-            </div>
-
-            <div className="rounded-xl border border-white/[0.07] bg-[#040915]/80 px-4 py-2.5 text-xs text-slate-400 leading-relaxed">
-              On-chain participants, status, and submitted scores are publicly visible on Sui.
             </div>
 
             {!zkLogin.authenticated && (
@@ -1123,9 +1476,6 @@ export function ChallengesScreen({
                         ? `Reserved for ${shortenSuiAddress(onChainDetail.targetOpponent, 4, 8)}`
                         : 'Open to any signed-in player'}
                     </div>
-                    <div className="mt-1 text-xs text-slate-400 leading-relaxed">
-                      Share this link so an opponent can accept and play the exact same 10 questions.
-                    </div>
                   </div>
                 )}
               </div>
@@ -1150,14 +1500,19 @@ export function ChallengesScreen({
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => openOnChainShareModal(onChainDetail)}
-                    className="inline-flex min-h-[42px] shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-amber-300/45 bg-amber-400/15 px-4 text-xs font-extrabold text-amber-200 hover:bg-amber-400/25 whitespace-nowrap"
-                  >
-                    <ImageIcon className="h-3.5 w-3.5" />
-                    <span>Share Winner Graphic</span>
-                  </button>
+                  {canViewerShareChallengeGraphic(
+                    onChainDetail.status,
+                    onChainDetail.viewerRole,
+                  ) && (
+                    <button
+                      type="button"
+                      onClick={() => openOnChainShareModal(onChainDetail)}
+                      className="inline-flex min-h-[42px] shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-amber-300/45 bg-amber-400/15 px-4 text-xs font-extrabold text-amber-200 hover:bg-amber-400/25 whitespace-nowrap"
+                    >
+                      <ImageIcon className="h-3.5 w-3.5" />
+                      <span>Share Winner Graphic</span>
+                    </button>
+                  )}
                   {onChainDetail.canClaimWinBadge && (
                     <button
                       type="button"
@@ -1205,15 +1560,15 @@ export function ChallengesScreen({
               >
                 {proverConfigured
                   ? 'Submit your verified score to record it on Sui.'
-                  : 'On-chain signing and SUI gas are required to submit this score.'}
+                  : 'On-chain signing is currently unavailable to submit this score.'}
               </AlertBanner>
             )}
 
             {/* Share Challenge URL & Graphic */}
-            {((onChainDetail.status === 'pending' &&
-              onChainDetail.viewerRole === 'creator') ||
-              onChainDetail.status === 'accepted' ||
-              onChainDetail.status === 'completed') && (
+            {canViewerShareChallengeGraphic(
+              onChainDetail.status,
+              onChainDetail.viewerRole,
+            ) && (
               <div className="rounded-2xl border border-[#4DA2FF]/30 bg-[#040915]/90 p-4 sm:p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs font-bold uppercase tracking-wider text-[#60B4FF]">
@@ -1266,8 +1621,53 @@ export function ChallengesScreen({
               </div>
             )}
 
+            {onChainDetail.scheduledAtMs && (
+              <ScheduledMatchWindowCard
+                challengeId={onChainDetail.challengeId}
+                title={`SUI QUICKFIRE Duel: ${
+                  onChainDetail.creatorDisplayName ||
+                  shortenSuiAddress(onChainDetail.creator, 4, 8)
+                }${
+                  onChainDetail.opponent
+                    ? ` vs ${
+                        onChainDetail.opponentDisplayName ||
+                        shortenSuiAddress(onChainDetail.opponent, 4, 8)
+                      }`
+                    : ''
+                }`}
+                shareUrl={shareUrl}
+                startMs={onChainDetail.scheduledAtMs}
+                endMs={
+                  onChainDetail.windowEndsAtMs ??
+                  onChainDetail.scheduledAtMs + CHALLENGE_GRACE_WINDOW_MS
+                }
+                nowMs={nowMs}
+                status={onChainDetail.status}
+                viewerHasPlayed={
+                  (onChainDetail.viewerRole === 'creator' &&
+                    Boolean(onChainDetail.creatorResult)) ||
+                  (onChainDetail.viewerRole === 'opponent' &&
+                    Boolean(onChainDetail.opponentResult))
+                }
+                forfeitWinner={onChainDetail.scheduledForfeitWinner}
+                winnerName={
+                  onChainDetail.scheduledForfeitWinner === 'creator'
+                    ? onChainDetail.creatorDisplayName ||
+                      shortenSuiAddress(onChainDetail.creator, 4, 8)
+                    : onChainDetail.scheduledForfeitWinner === 'opponent'
+                      ? onChainDetail.opponentDisplayName ||
+                        (onChainDetail.opponent
+                          ? shortenSuiAddress(onChainDetail.opponent, 4, 8)
+                          : 'Opponent')
+                      : null
+                }
+              />
+            )}
+
             {/* On-Chain Actions: Accept / Decline / Play */}
-            {zkLogin.authenticated && onChainDetail.canAccept && (
+            {zkLogin.authenticated &&
+              onChainDetail.canAccept &&
+              !(onChainDetail.windowEndsAtMs && nowMs >= onChainDetail.windowEndsAtMs) && (
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
@@ -1301,14 +1701,20 @@ export function ChallengesScreen({
             )}
 
             {zkLogin.authenticated &&
-              onChainDetail.canPlay &&
+              (onChainDetail.status === 'pending' ||
+                onChainDetail.status === 'accepted') &&
+              ((onChainDetail.viewerRole === 'creator' &&
+                !onChainDetail.creatorResult) ||
+                (onChainDetail.viewerRole === 'opponent' &&
+                  !onChainDetail.opponentResult)) &&
+              !(onChainDetail.scheduledAtMs && nowMs < onChainDetail.scheduledAtMs) &&
+              !(onChainDetail.windowEndsAtMs && nowMs >= onChainDetail.windowEndsAtMs) &&
               !pendingAttestation && (
                 <div className="rounded-2xl border border-[#4DA2FF]/35 bg-[#4DA2FF]/10 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="text-xs sm:text-sm text-slate-200 leading-relaxed">
                     <strong className="text-slate-50 block">
                       Play Your On-Chain Match
                     </strong>
-                    10 locked questions · 5s per question · Verified score submits on-chain.
                   </div>
                   <button
                     type="button"
@@ -1433,8 +1839,8 @@ export function ChallengesScreen({
                     ? ` vs ${detail.opponent.effectiveDisplayName}`
                     : ' issued a SUI QUICKFIRE Challenge'}
                 </h1>
-                <p className="mt-1.5 text-xs text-slate-400 font-mono break-words">
-                  ID {detail.id} · {detail.questionCount} locked questions · 5s per question · Expires {formatDateTime(detail.expiresAt)}
+                <p className="mt-1.5 text-xs text-slate-400 font-mono">
+                  {detail.questionCount} questions · 5s per question · Expires {formatDateTime(detail.expiresAt)}
                 </p>
               </div>
               {(detail.status === 'pending' ||
@@ -1658,9 +2064,6 @@ export function ChallengesScreen({
                         <div className="mt-1 text-sm font-semibold text-slate-200">
                           Waiting for a friend to accept
                         </div>
-                        <div className="mt-1 text-xs text-slate-400 leading-relaxed">
-                          Share the invite link below so your friend receives the exact same 10 questions in the exact same order.
-                        </div>
                       </div>
                     )}
                   </div>
@@ -1675,24 +2078,59 @@ export function ChallengesScreen({
                           {detail.winner === 'tie'
                             ? "It's a Tie!"
                             : detail.winner === 'creator'
-                              ? `${detail.creator.effectiveDisplayName} Wins!`
-                              : `${detail.opponent?.effectiveDisplayName ?? 'Opponent'} Wins!`}
+                              ? `${detail.creator.effectiveDisplayName} Wins${detail.forfeitWinner ? ' by Forfeit!' : '!'}`
+                              : `${detail.opponent?.effectiveDisplayName ?? 'Opponent'} Wins${detail.forfeitWinner ? ' by Forfeit!' : '!'}`}
                         </div>
-                        <div className="text-xs text-slate-300">
-                          Both players completed identical 10-question, 5-second verified rounds.
-                        </div>
+                        {detail.forfeitWinner && (
+                          <p className="text-xs text-slate-300">
+                            Opponent did not finish within the match window.
+                          </p>
+                        )}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => openFriendShareModal(detail)}
-                      className="inline-flex min-h-[42px] shrink-0 cursor-pointer items-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 via-amber-400 to-[#4DA2FF] px-4 text-xs font-extrabold text-[#030712] hover:brightness-110 whitespace-nowrap"
-                    >
-                      <ImageIcon className="h-3.5 w-3.5" />
-                      <span>Share Winner Graphic</span>
-                    </button>
+                    {canViewerShareChallengeGraphic(
+                      detail.status,
+                      detail.viewerRole,
+                    ) && (
+                      <button
+                        type="button"
+                        onClick={() => openFriendShareModal(detail)}
+                        className="inline-flex min-h-[42px] shrink-0 cursor-pointer items-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 via-amber-400 to-[#4DA2FF] px-4 text-xs font-extrabold text-[#030712] hover:brightness-110 whitespace-nowrap"
+                      >
+                        <ImageIcon className="h-3.5 w-3.5" />
+                        <span>Share Winner Graphic</span>
+                      </button>
+                    )}
                   </div>
                 )}
+
+                {detail.scheduledAt && (() => {
+                  const startMs = Date.parse(detail.scheduledAt);
+                  if (!Number.isFinite(startMs)) return null;
+                  const endMs = detail.scheduledWindowEndsAt
+                    ? Date.parse(detail.scheduledWindowEndsAt)
+                    : startMs + CHALLENGE_GRACE_WINDOW_MS;
+                  return (
+                    <ScheduledMatchWindowCard
+                      challengeId={detail.id}
+                      title={`SUI QUICKFIRE Match: ${detail.creator.effectiveDisplayName}${detail.opponent ? ` vs ${detail.opponent.effectiveDisplayName}` : ''}`}
+                      shareUrl={shareUrl}
+                      startMs={startMs}
+                      endMs={Number.isFinite(endMs) ? endMs : startMs + CHALLENGE_GRACE_WINDOW_MS}
+                      nowMs={nowMs}
+                      status={detail.status}
+                      viewerHasPlayed={detail.viewerCompleted}
+                      forfeitWinner={detail.forfeitWinner}
+                      winnerName={
+                        detail.forfeitWinner === 'creator'
+                          ? detail.creator.effectiveDisplayName
+                          : detail.forfeitWinner === 'opponent'
+                            ? detail.opponent?.effectiveDisplayName ?? 'Opponent'
+                            : null
+                      }
+                    />
+                  );
+                })()}
 
                 {detail.status === 'pending' && detail.viewerRole === 'creator' && (
                   <div className="rounded-2xl border border-[#4DA2FF]/30 bg-[#040915]/90 p-4 sm:p-5 space-y-3">
@@ -1704,8 +2142,7 @@ export function ChallengesScreen({
                         Issued by{' '}
                         <strong className="text-slate-100">
                           {detail.creator.effectiveDisplayName}
-                        </strong>{' '}
-                        · Recipients get identical questions, order, and 5-second timer.
+                        </strong>
                       </p>
                     </div>
                     <div className="flex flex-col sm:flex-row gap-2 flex-wrap">
@@ -1790,7 +2227,11 @@ export function ChallengesScreen({
                   </div>
                 )}
 
-                {detail.status === 'accepted' && (
+                {detail.status === 'accepted' &&
+                  canViewerShareChallengeGraphic(
+                    detail.status,
+                    detail.viewerRole,
+                  ) && (
                   <div className="rounded-2xl border border-[#4DA2FF]/25 bg-[#040915]/85 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="text-xs text-slate-300 leading-relaxed">
                       <strong className="text-slate-100 block">
@@ -1851,40 +2292,76 @@ export function ChallengesScreen({
                       <span>DECLINE CHALLENGE</span>
                     </button>
                   </div>
-                ) : detail.canPlay ? (
-                  <div className="rounded-2xl border border-[#4DA2FF]/35 bg-[#4DA2FF]/10 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div className="text-xs sm:text-sm text-slate-200 leading-relaxed">
-                      <strong className="text-slate-50 block">
-                        Ready for your challenge attempt?
-                      </strong>
-                      One attempt only · 10 questions · 5 seconds each · Exact same questions and A/B/C options for both players.
-                    </div>
-                    <button
-                      type="button"
-                      disabled={isStartingChallenge}
-                      onClick={() => onStartChallengePlay(detail.id)}
-                      className="inline-flex min-h-[48px] shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#4DA2FF] to-[#38BDF8] px-6 text-sm font-extrabold text-[#030712] shadow-[0_8px_24px_rgba(77,162,255,0.28)] hover:brightness-110 disabled:opacity-60 whitespace-nowrap"
-                    >
-                      {isStartingChallenge ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <ArrowRight className="h-4 w-4" />
-                      )}
-                      <span>START CHALLENGE ROUND</span>
-                    </button>
-                  </div>
-                ) : detail.status !== 'completed' ? (
-                  <AlertBanner tone="info">
-                    <span className="inline-flex items-center gap-1.5">
-                      <ShieldCheck className="h-4 w-4 shrink-0 text-[#4DA2FF] inline" />
-                      <span>
-                        {detail.viewerCompleted
-                          ? 'Your attempt is locked in. Full side-by-side comparison unlocks as soon as your opponent finishes.'
-                          : 'Your attempt has already been started for this challenge.'}
-                      </span>
-                    </span>
-                  </AlertBanner>
-                ) : null}
+                ) : (() => {
+                  const friendStartMs = detail.scheduledAt
+                    ? Date.parse(detail.scheduledAt)
+                    : NaN;
+                  const friendEndMs = detail.scheduledWindowEndsAt
+                    ? Date.parse(detail.scheduledWindowEndsAt)
+                    : Number.isFinite(friendStartMs)
+                      ? friendStartMs + CHALLENGE_GRACE_WINDOW_MS
+                      : NaN;
+                  const canPlayLive =
+                    (detail.status === 'pending' ||
+                      detail.status === 'accepted') &&
+                    (detail.viewerRole === 'creator' ||
+                      detail.viewerRole === 'opponent') &&
+                    !detail.viewerStarted &&
+                    !(Number.isFinite(friendStartMs) && nowMs < friendStartMs) &&
+                    !(Number.isFinite(friendEndMs) && nowMs >= friendEndMs);
+                  const isWaitingSchedule =
+                    (detail.status === 'pending' ||
+                      detail.status === 'accepted') &&
+                    (detail.viewerRole === 'creator' ||
+                      detail.viewerRole === 'opponent') &&
+                    !detail.viewerStarted &&
+                    Number.isFinite(friendStartMs) &&
+                    nowMs < friendStartMs;
+
+                  if (canPlayLive) {
+                    return (
+                      <div className="rounded-2xl border border-[#4DA2FF]/35 bg-[#4DA2FF]/10 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                          <strong className="text-slate-50 block">
+                            Ready for your challenge attempt?
+                          </strong>
+                          One attempt only.
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isStartingChallenge}
+                          onClick={() => onStartChallengePlay(detail.id)}
+                          className="inline-flex min-h-[48px] shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#4DA2FF] to-[#38BDF8] px-6 text-sm font-extrabold text-[#030712] shadow-[0_8px_24px_rgba(77,162,255,0.28)] hover:brightness-110 disabled:opacity-60 whitespace-nowrap"
+                        >
+                          {isStartingChallenge ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <ArrowRight className="h-4 w-4" />
+                          )}
+                          <span>START CHALLENGE ROUND</span>
+                        </button>
+                      </div>
+                    );
+                  }
+                  if (isWaitingSchedule) {
+                    return null;
+                  }
+                  if (detail.status !== 'completed') {
+                    return (
+                      <AlertBanner tone="info">
+                        <span className="inline-flex items-center gap-1.5">
+                          <ShieldCheck className="h-4 w-4 shrink-0 text-[#4DA2FF] inline" />
+                          <span>
+                            {detail.viewerCompleted
+                              ? 'Your attempt is locked in. Full side-by-side comparison unlocks as soon as your opponent finishes.'
+                              : 'Your attempt has already been started for this challenge.'}
+                          </span>
+                        </span>
+                      </AlertBanner>
+                    );
+                  }
+                  return null;
+                })()}
 
                 {detail.status === 'completed' && detail.questionComparison && (
                   <div className="pt-2 space-y-4">
@@ -2018,8 +2495,8 @@ export function ChallengesScreen({
           title="1v1 Challenges"
           description={
             arenaMode === 'sui_testnet'
-              ? 'On-chain 1v1 duels settled on Sui. Sign in with zkLogin to create or join.'
-              : 'Head-to-head friend matches with shareable graphics and full answer comparisons.'
+              ? 'Verifiable 1v1 duels settled on Sui via zkLogin.'
+              : 'Shareable 1v1 invite links and match posters—no on-chain transaction needed.'
           }
           actions={
             arenaMode === 'sui_testnet' ? (
@@ -2027,7 +2504,10 @@ export function ChallengesScreen({
                 <button
                   type="button"
                   disabled={onChainBusyAction !== null}
-                  onClick={() => void handleCreateOnChainChallenge()}
+                  onClick={() => {
+                    setCreateModalError(null);
+                    setCreateModalMode('onchain');
+                  }}
                   className="inline-flex min-h-[48px] shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#4DA2FF] to-[#38BDF8] px-6 text-sm font-extrabold text-[#030712] shadow-[0_8px_24px_rgba(77,162,255,0.28)] hover:brightness-110 disabled:opacity-60 whitespace-nowrap"
                 >
                   {onChainBusyAction === 'create' ? (
@@ -2056,7 +2536,10 @@ export function ChallengesScreen({
               <button
                 type="button"
                 disabled={isCreating}
-                onClick={() => void handleCreateChallenge()}
+                onClick={() => {
+                  setCreateModalError(null);
+                  setCreateModalMode('friend');
+                }}
                 className="inline-flex min-h-[48px] shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#4DA2FF] to-[#38BDF8] px-6 text-sm font-extrabold text-[#030712] shadow-[0_8px_24px_rgba(77,162,255,0.28)] hover:brightness-110 disabled:opacity-60 whitespace-nowrap"
               >
                 {isCreating ? (
@@ -2093,7 +2576,7 @@ export function ChallengesScreen({
             options={[
               {
                 id: 'sui_testnet',
-                label: 'On-Chain 1v1',
+                label: 'On-Chain Duel',
                 icon: <SuiLogo size={12} color="#4DA2FF" />,
                 tone: 'sui',
               },
@@ -2128,28 +2611,10 @@ export function ChallengesScreen({
               <AlertBanner tone="error">{onChainError}</AlertBanner>
             )}
 
-            {zkLogin.authenticated && (
-              <div className="rounded-2xl border border-white/[0.08] bg-[#040915]/85 p-4 sm:p-5 space-y-2">
-                <label
-                  htmlFor="target-opponent-address"
-                  className="block text-xs font-semibold text-slate-300"
-                >
-                  Target Opponent Sui Address (optional — leave blank for open challenge)
-                </label>
-                <input
-                  id="target-opponent-address"
-                  type="text"
-                  value={targetOpponentInput}
-                  onChange={(e) => setTargetOpponentInput(e.target.value)}
-                  placeholder="0x... (optional)"
-                  className="w-full rounded-xl border border-white/[0.1] bg-[#081020] px-3.5 py-2.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-[#4DA2FF] focus:outline-none"
-                />
-                {!proverConfigured && (
-                  <p className="text-[11px] text-amber-300/90">
-                    On-chain signing is currently unavailable. You can still browse active challenges.
-                  </p>
-                )}
-              </div>
+            {zkLogin.authenticated && !proverConfigured && (
+              <AlertBanner tone="warning">
+                On-chain signing is currently unavailable. You can still browse active challenges.
+              </AlertBanner>
             )}
 
             {!zkLogin.authenticated && (
@@ -2195,10 +2660,10 @@ export function ChallengesScreen({
                     : item.targetOpponent
                       ? `Reserved ${shortenSuiAddress(item.targetOpponent, 4, 8)}`
                       : 'Open Challenge';
-                  const canShareGraphic =
-                    item.status === 'pending' ||
-                    item.status === 'accepted' ||
-                    item.status === 'completed';
+                  const canShareGraphic = canViewerShareChallengeGraphic(
+                    item.status,
+                    item.viewerRole,
+                  );
 
                   return (
                     <div
@@ -2239,9 +2704,17 @@ export function ChallengesScreen({
                               {statusInfo.label}
                             </span>
                           </div>
-                          <div className="mt-0.5 text-xs text-slate-400 font-mono break-all tabular-nums">
-                            {shortenSuiAddress(item.challengeId, 4, 8)} ·{' '}
+                          <div className="mt-0.5 text-xs text-slate-400 font-mono tabular-nums">
                             {formatDateTime(item.createdAtMs)}
+                            {item.scheduledAtMs
+                              ? nowMs < item.scheduledAtMs
+                                ? ` · Starts in ${formatCountdownDuration(item.scheduledAtMs - nowMs)}`
+                                : item.windowEndsAtMs && nowMs < item.windowEndsAtMs
+                                  ? ` · Open (${formatCountdownDuration(item.windowEndsAtMs - nowMs)} left)`
+                                  : item.scheduledForfeitWinner
+                                    ? ' · Window closed (Forfeit)'
+                                    : ' · Window closed'
+                              : ''}
                             {item.creatorResult && item.opponentResult
                               ? ` · Score ${item.creatorResult.score} vs ${item.opponentResult.score}`
                               : ''}
@@ -2288,38 +2761,6 @@ export function ChallengesScreen({
           <>
             {error && <AlertBanner tone="error">{error}</AlertBanner>}
 
-            {player && (
-              <div className="rounded-2xl border border-white/[0.08] bg-[#040915]/85 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <label
-                    htmlFor="friend-challenge-schedule"
-                    className="flex items-center gap-1.5 text-xs font-semibold text-slate-300"
-                  >
-                    <Calendar className="h-3.5 w-3.5 text-[#4DA2FF]" />
-                    <span>
-                      Optional Match Date &amp; Time (shown on match graphic if set)
-                    </span>
-                  </label>
-                  <input
-                    id="friend-challenge-schedule"
-                    type="datetime-local"
-                    value={friendScheduleInput}
-                    onChange={(e) => setFriendScheduleInput(e.target.value)}
-                    className="w-full sm:max-w-xs rounded-xl border border-white/[0.1] bg-[#081020] px-3.5 py-2 text-xs text-slate-100 focus:border-[#4DA2FF] focus:outline-none"
-                  />
-                </div>
-                {friendScheduleInput && (
-                  <button
-                    type="button"
-                    onClick={() => setFriendScheduleInput('')}
-                    className="inline-flex min-h-[36px] cursor-pointer items-center rounded-xl border border-white/[0.1] bg-[#081020] px-3 text-xs font-medium text-slate-300 hover:border-white/25 self-start sm:self-end"
-                  >
-                    Clear schedule
-                  </button>
-                )}
-              </div>
-            )}
-
             {!player ? (
               <EmptyState
                 icon={<Swords className="h-6 w-6" />}
@@ -2355,10 +2796,10 @@ export function ChallengesScreen({
                     item.viewerRole === 'creator'
                       ? item.opponent
                       : item.creator;
-                  const canShareGraphic =
-                    item.status === 'pending' ||
-                    item.status === 'accepted' ||
-                    item.status === 'completed';
+                  const canShareGraphic = canViewerShareChallengeGraphic(
+                    item.status,
+                    item.viewerRole,
+                  );
 
                   return (
                     <div
@@ -2400,10 +2841,23 @@ export function ChallengesScreen({
                             </span>
                           </div>
                           <div className="mt-0.5 text-xs text-slate-400 font-mono break-words tabular-nums">
-                            {item.id} · Created {formatDateTime(item.createdAt)}
-                            {item.scheduledAt
-                              ? ` · Match ${formatScheduledDateTime(item.scheduledAt)}`
-                              : ''}
+                            Created {formatDateTime(item.createdAt)}
+                            {item.scheduledAt && (() => {
+                              const startMs = Date.parse(item.scheduledAt);
+                              if (!Number.isFinite(startMs)) return '';
+                              const endMs = item.scheduledWindowEndsAt
+                                ? Date.parse(item.scheduledWindowEndsAt)
+                                : startMs + CHALLENGE_GRACE_WINDOW_MS;
+                              if (nowMs < startMs) {
+                                return ` · Starts in ${formatCountdownDuration(startMs - nowMs)}`;
+                              }
+                              if (nowMs < endMs) {
+                                return ` · Open (${formatCountdownDuration(endMs - nowMs)} left)`;
+                              }
+                              return item.forfeitWinner
+                                ? ' · Window closed (Forfeit)'
+                                : ' · Window closed';
+                            })()}
                             {item.status === 'completed' &&
                             item.creatorSummary &&
                             item.opponentSummary
@@ -2470,6 +2924,27 @@ export function ChallengesScreen({
           </>
         )}
       </SurfacePanel>
+
+      {createModalMode && (
+        <CreateChallengeModal
+          mode={createModalMode}
+          isSubmitting={
+            createModalMode === 'onchain'
+              ? onChainBusyAction === 'create'
+              : isCreating
+          }
+          errorMessage={createModalError}
+          onConfirm={(scheduledAtIso) =>
+            createModalMode === 'onchain'
+              ? handleCreateOnChainChallenge(scheduledAtIso)
+              : handleCreateChallenge(scheduledAtIso)
+          }
+          onClose={() => {
+            setCreateModalError(null);
+            setCreateModalMode(null);
+          }}
+        />
+      )}
 
       {shareModalTarget && (
         <ShareChallengeModal

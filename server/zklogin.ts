@@ -1090,7 +1090,7 @@ export function createZkLoginRouter(options: ZkLoginRouterOptions = {}): Router 
         res.status(503).json({
           error: 'PROVER_NOT_CONFIGURED',
           message:
-            'No Sui Testnet zkLogin prover is configured (set ENOKI_API_KEY or a self-hosted Testnet ZKLOGIN_PROVER_URL). Ranked on-chain transactions require a Testnet zkLogin prover.',
+            'No Sui zkLogin prover is configured (set ENOKI_API_KEY or a self-hosted ZKLOGIN_PROVER_URL). Ranked on-chain transactions require a zkLogin prover.',
         });
         return;
       }

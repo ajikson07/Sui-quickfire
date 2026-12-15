@@ -385,7 +385,7 @@ export function createSponsorService(
     if (accumulated < minBudget || picked.length === 0) {
       throw new SponsorError(
         'SPONSOR_INSUFFICIENT_FUNDS',
-        'Testnet gas sponsor wallet does not currently hold enough SUI.',
+        'Gas sponsor wallet does not currently hold enough SUI.',
         503,
       );
     }

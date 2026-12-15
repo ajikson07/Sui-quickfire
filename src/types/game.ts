@@ -343,6 +343,7 @@ export interface ChallengeSummary {
   createdAt: string;
   acceptedAt: string | null;
   scheduledAt?: string | null;
+  scheduledWindowEndsAt?: string | null;
   completedAt: string | null;
   expiresAt: string;
   creator: PublicPlayerIdentity;
@@ -353,6 +354,7 @@ export interface ChallengeSummary {
   viewerStarted: boolean;
   viewerCompleted: boolean;
   winner: 'creator' | 'opponent' | 'tie' | null;
+  forfeitWinner?: 'creator' | 'opponent' | null;
   creatorSummary: ChallengeAttemptSummary | null;
   opponentSummary: ChallengeAttemptSummary | null;
 }
@@ -607,6 +609,9 @@ export interface OnChainChallengeDetail {
   acceptedAtMs: number | null;
   declinedAtMs: number | null;
   completedAtMs: number | null;
+  scheduledAtMs?: number | null;
+  windowEndsAtMs?: number | null;
+  scheduledForfeitWinner?: 'creator' | 'opponent' | null;
   creatorResult: OnChainParticipantResult | null;
   opponentResult: OnChainParticipantResult | null;
   winner: 'creator' | 'opponent' | 'tie' | null;

@@ -91,7 +91,6 @@ export function ResultsScreen({
   zkLogin,
   onChainProfile = null,
   proverConfigured,
-  gasSponsorshipEnabled = false,
   pendingAttestation,
   onChainTxState,
   inviteUrl = null,
@@ -425,16 +424,15 @@ export function ResultsScreen({
                       <ShieldCheck className="h-4 w-4 text-[#4DA2FF] shrink-0" />
                       <span className="truncate">
                         {resolvedPlayerName
-                          ? `${resolvedPlayerName} · Verified Ranked Round`
-                          : 'Verified Ranked Round'}
+                          ? `${resolvedPlayerName} · Ranked Round`
+                          : 'Ranked Round'}
                       </span>
                     </div>
-                    <div className="mt-0.5 text-xs text-slate-400 font-mono truncate">
-                      {zkLogin.suiAddress
-                        ? `${shortenSuiAddress(zkLogin.suiAddress, 4, 8)} · `
-                        : ''}
-                      Round {result.id}
-                    </div>
+                    {zkLogin.suiAddress && (
+                      <div className="mt-0.5 text-xs text-slate-400 font-mono truncate">
+                        {shortenSuiAddress(zkLogin.suiAddress, 4, 8)}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -472,18 +470,6 @@ export function ResultsScreen({
                   title="Recording delayed"
                   action={
                     <div className="flex flex-wrap items-center gap-2">
-                      {onChainTxState.delayReason === 'gas' &&
-                        zkLogin.suiAddress && (
-                          <a
-                            href={`https://faucet.sui.io/?address=${encodeURIComponent(zkLogin.suiAddress)}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/20 px-3 text-xs font-bold text-amber-100 hover:bg-amber-500/30 whitespace-nowrap"
-                          >
-                            <span>Get SUI Gas</span>
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        )}
                       {onChainTxState.delayReason === 'credentials' &&
                       onReauthorizeAndRecord ? (
                         <button
@@ -517,9 +503,7 @@ export function ResultsScreen({
                   {onChainTxState.error ||
                     (!proverConfigured
                       ? 'Your score is saved to your profile. On-chain recording is currently unavailable.'
-                      : gasSponsorshipEnabled
-                        ? 'Your score is saved to your profile. Complete sign-in or retry to finish recording on-chain.'
-                        : 'Your score is saved to your profile. Complete sign-in or fund SUI gas to finish recording on-chain.')}
+                      : 'Your score is saved to your profile. Complete sign-in or retry to finish recording on-chain.')}
                 </AlertBanner>
               )}
 
@@ -615,9 +599,6 @@ export function ResultsScreen({
                       {player.effectiveDisplayName}
                     </strong>{' '}
                     · Verified Record
-                  </span>
-                  <span className="font-mono text-[11px] text-slate-400">
-                    ({result.id})
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-4">

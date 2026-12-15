@@ -2,15 +2,10 @@ import { useEffect } from 'react';
 import {
   ArrowRight,
   BookOpen,
-  CheckCircle2,
-  History,
-  Info,
   Loader2,
-  ShieldCheck,
   Swords,
   Trophy,
   X,
-  Zap,
 } from 'lucide-react';
 import { shortenSuiAddress } from '../sui/constants';
 import type {
@@ -111,8 +106,6 @@ export function HomeScreen({
     : onChainProfile
       ? onChainProfile.averageScore
       : stats.averageScore;
-
-  const hasProfileView = Boolean(player || zkLogin.authenticated);
 
   return (
     <main className="relative flex-1 flex flex-col justify-between overflow-x-hidden">
@@ -254,79 +247,19 @@ export function HomeScreen({
                   </button>
                 )}
               </div>
-
-              <p className="text-xs text-slate-400 leading-relaxed">
-                {zkLogin.authenticated
-                  ? player?.discordLinked
-                    ? 'Signed in with zkLogin and Discord linked — verified rounds record on-chain automatically.'
-                    : 'Signed in with zkLogin — verified rounds save and record on-chain automatically. Discord linking is optional in Profile.'
-                  : player
-                    ? 'Sign in with zkLogin to unlock on-chain recording, ranked leaderboards, and 1v1 duels.'
-                    : 'Play immediately as a guest, or sign in with zkLogin to record scores on-chain and optionally connect Discord.'}
-              </p>
             </div>
           </div>
 
-          {/* Right Column: Live Arena Showcase & Player Snapshot */}
-          <div className="lg:col-span-5 flex">
+          {/* Right Column: Compact Round Format & Player Snapshot */}
+          <div className="lg:col-span-5 flex items-center">
             <div className="qf-surface-accent relative w-full rounded-3xl p-5 sm:p-6 flex flex-col justify-between gap-5 overflow-hidden">
-              {/* Arena Mini-Stage Visual */}
-              <div>
-                <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#60B4FF]">
-                    <Zap className="h-3.5 w-3.5" />
-                    <span>Quickfire Round Preview</span>
-                  </span>
-                  <span className="font-mono text-slate-400 tabular-nums">
-                    +100 pts / correct
-                  </span>
-                </div>
-
-                {/* Live 10-step progress preview */}
-                <div className="mt-3 grid grid-cols-10 gap-1" aria-hidden="true">
-                  <div className="h-1.5 rounded-full bg-[#38BDF8]" />
-                  <div className="h-1.5 rounded-full bg-[#38BDF8]" />
-                  <div className="h-1.5 rounded-full bg-[#38BDF8]" />
-                  <div className="h-1.5 rounded-full bg-[#4DA2FF]" />
-                  <div className="h-1.5 rounded-full bg-white/10" />
-                  <div className="h-1.5 rounded-full bg-white/10" />
-                  <div className="h-1.5 rounded-full bg-white/10" />
-                  <div className="h-1.5 rounded-full bg-white/10" />
-                  <div className="h-1.5 rounded-full bg-white/10" />
-                  <div className="h-1.5 rounded-full bg-white/10" />
-                </div>
-
-                {/* Mocked Arena Prompt Composition */}
-                <div className="mt-4 rounded-2xl border border-white/[0.08] bg-[#040915]/90 p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="text-xs font-medium text-slate-400">
-                      Q4 / 10 · Sui Fundamentals
-                    </div>
-                    <div className="inline-flex items-center gap-1.5 font-mono text-xs font-bold text-[#4DA2FF] tabular-nums">
-                      <span>3.8s</span>
-                    </div>
-                  </div>
-                  <div className="text-sm font-semibold text-slate-100 leading-snug">
-                    Which consensus engine delivers sub-second finality on Sui?
-                  </div>
-                  <div className="space-y-1.5 text-xs">
-                    <div className="flex items-center gap-2.5 rounded-xl border border-white/[0.06] bg-[#081226]/70 px-3 py-2 text-slate-400">
-                      <span className="font-mono font-bold text-slate-500">A</span>
-                      <span>Proof of History</span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2.5 rounded-xl border border-[#4DA2FF]/60 bg-[#4DA2FF]/15 px-3 py-2 text-sky-50 font-semibold">
-                      <div className="flex items-center gap-2.5">
-                        <span className="font-mono font-bold text-[#4DA2FF]">B</span>
-                        <span>Mysticeti</span>
-                      </div>
-                      <CheckCircle2 className="h-4 w-4 text-[#4DA2FF] shrink-0" />
-                    </div>
-                    <div className="flex items-center gap-2.5 rounded-xl border border-white/[0.06] bg-[#081226]/70 px-3 py-2 text-slate-400">
-                      <span className="font-mono font-bold text-slate-500">C</span>
-                      <span>Optimistic Rollup</span>
-                    </div>
-                  </div>
-                </div>
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
+                <span className="font-semibold text-[#60B4FF]">
+                  Round Format
+                </span>
+                <span className="font-mono text-slate-400 tabular-nums">
+                  +100 pts / correct
+                </span>
               </div>
 
               {/* Mechanics Hairline Bar */}
@@ -416,10 +349,12 @@ export function HomeScreen({
                   </span>
                   <button
                     type="button"
-                    onClick={() => onNavigate('HISTORY')}
+                    onClick={() =>
+                      onNavigate(activeGamesCount > 0 ? 'HISTORY' : 'HOW_TO_PLAY')
+                    }
                     className="cursor-pointer font-semibold text-[#4DA2FF] hover:text-sky-300 hover:underline whitespace-nowrap shrink-0"
                   >
-                    {activeGamesCount > 0 ? 'My Results' : 'Rules'}
+                    {activeGamesCount > 0 ? 'My Results' : 'Rules & Info'}
                   </button>
                 </div>
               )}
@@ -429,7 +364,7 @@ export function HomeScreen({
 
         {/* Full-Width Destination Grid Below Hero */}
         <section aria-label="Quick navigation">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {[
               {
                 view: 'LEADERBOARD' as GameView,
@@ -440,31 +375,14 @@ export function HomeScreen({
               {
                 view: 'CHALLENGES' as GameView,
                 title: '1v1 Challenges',
-                subtitle: 'On-chain & Discord duels',
+                subtitle: 'On-chain & friend duels',
                 icon: <Swords className="h-4.5 w-4.5 text-[#4DA2FF]" />,
               },
               {
-                view: (hasProfileView ? 'PROFILE' : 'HISTORY') as GameView,
-                title: hasProfileView ? 'Player Profile' : 'My Results',
-                subtitle:
-                  activeGamesCount > 0
-                    ? `${activeGamesCount} ${hasProfileView ? 'recorded' : 'local'} ${activeGamesCount === 1 ? 'round' : 'rounds'}`
-                    : hasProfileView
-                      ? 'Sui account & stats'
-                      : 'Local device history',
-                icon: <History className="h-4.5 w-4.5 text-sky-300" />,
-              },
-              {
                 view: 'HOW_TO_PLAY' as GameView,
-                title: 'How to Play',
-                subtitle: '5-second sprint rules',
+                title: 'Rules & Info',
+                subtitle: 'Format, scoring & Sui Quickfire',
                 icon: <BookOpen className="h-4.5 w-4.5 text-emerald-300" />,
-              },
-              {
-                view: 'ABOUT' as GameView,
-                title: 'About',
-                subtitle: 'How Quickfire works',
-                icon: <Info className="h-4.5 w-4.5 text-slate-300" />,
               },
             ].map((item) => (
               <button

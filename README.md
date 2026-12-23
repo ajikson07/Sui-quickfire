@@ -1,6 +1,6 @@
 # 🔥 Sui Quickfire — Know Sui. Beat the clock.
 
-**Live:** https://suiquickfire.xyz · **Demo:** https://youtu.be/lPd4Pq9qzpM
+**Live:** https://suiquickfire.xyz · **Demo:** https://youtu.be/SDkzlFBbLUo
 
 Sui Quickfire is a fast, competitive quiz game that turns learning the Sui ecosystem into a 50-second challenge. Built for **Clay Hackathon III**, hosted by Lofi the Yeti.
 
@@ -63,7 +63,7 @@ npm run lint    # type-check
 ## 🏆 Hackathon
 
 Submitted to **Clay Hackathon III** (hosted by Lofi the Yeti, a Sui project).
-Demo video: https://youtu.be/lPd4Pq9qzpM
+Demo video: https://youtu.be/SDkzlFBbLUo
 
 ## 📄 License
 

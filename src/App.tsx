@@ -570,7 +570,7 @@ export default function App() {
             } catch (txErr) {
               setChallengeActionError(
                 txErr instanceof Error
-                  ? `Score verified (${attestationToSubmit.payload.score}/1,000), but on-chain submission failed: ${txErr.message}`
+                  ? `Score verified (${Math.round(attestationToSubmit.payload.score / 10)}/100), but on-chain submission failed: ${txErr.message}`
                   : 'Score verified, but on-chain submission needs retry.',
               );
             }
@@ -1828,7 +1828,7 @@ export default function App() {
               } catch (txErr) {
                 setChallengeActionError(
                   txErr instanceof Error
-                    ? `Score verified (${verified.result.score}/1,000), but on-chain submission failed: ${txErr.message}`
+                    ? `Score verified (${verified.result.score}/100), but on-chain submission failed: ${txErr.message}`
                     : 'Score verified, but on-chain submission needs retry.',
                 );
               }
@@ -2575,7 +2575,7 @@ export default function App() {
                             ).catch((txErr) => {
                               setChallengeActionError(
                                 txErr instanceof Error
-                                  ? `Score verified (${pendingAttest.payload.score}/1,000), but on-chain submission failed: ${txErr.message}`
+                                  ? `Score verified (${Math.round(pendingAttest.payload.score / 10)}/100), but on-chain submission failed: ${txErr.message}`
                                   : 'Score verified, but on-chain submission needs retry.',
                               );
                             });

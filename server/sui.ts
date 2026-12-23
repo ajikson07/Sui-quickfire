@@ -103,9 +103,9 @@ const VALID_AVATAR_PRESETS = new Set<string>([
 
 const ACHIEVEMENT_DEFS: Array<{ bit: number; label: string }> = [
   { bit: 1 << 0, label: 'First Verified Round' },
-  { bit: 1 << 1, label: 'Sui Knowledgeable (700+)' },
-  { bit: 1 << 2, label: 'Sui Expert (900+)' },
-  { bit: 1 << 3, label: 'Sui Master (1,000)' },
+  { bit: 1 << 1, label: 'Sui Knowledgeable (70+)' },
+  { bit: 1 << 2, label: 'Sui Expert (90+)' },
+  { bit: 1 << 3, label: 'Sui Master (100)' },
   { bit: 1 << 4, label: 'Veteran (10+ Games)' },
   { bit: 1 << 5, label: 'Legend (50+ Games)' },
   { bit: 1 << 6, label: 'First 1v1 Challenge Win' },
@@ -205,7 +205,7 @@ function parseParticipantResult(raw: unknown): OnChainParticipantResult | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   return {
-    score: toNumber(r.score),
+    score: Math.round(toNumber(r.score) / 10),
     correctCount: toNumber(r.correct_count),
     accuracyPct: toNumber(r.accuracy_pct),
     totalTimeMs: toNumber(r.total_time_ms),
@@ -434,10 +434,10 @@ function parseProfileJson(
   json: Record<string, unknown>,
 ): OnChainPlayerProfile {
   const gamesPlayed = toNumber(json.games_played);
-  const totalPoints = toNumber(json.total_points);
+  const totalPoints = Math.round(toNumber(json.total_points) / 10);
   const totalCorrect = toNumber(json.total_correct);
   const weeklyGames = toNumber(json.weekly_games);
-  const weeklyPoints = toNumber(json.weekly_points);
+  const weeklyPoints = Math.round(toNumber(json.weekly_points) / 10);
   const achievementsMask = toNumber(json.achievements_mask);
   const owner = normalizeSuiAddress(String(json.owner));
   const rawName =
@@ -457,7 +457,7 @@ function parseProfileJson(
     totalPoints,
     gamesPlayed,
     totalCorrect,
-    bestScore: toNumber(json.best_score),
+    bestScore: Math.round(toNumber(json.best_score) / 10),
     averageScore: gamesPlayed > 0 ? Math.round(totalPoints / gamesPlayed) : 0,
     overallAccuracy:
       gamesPlayed > 0 ? Math.round((totalCorrect / (gamesPlayed * 10)) * 100) : 0,
@@ -465,7 +465,7 @@ function parseProfileJson(
     weeklyEpoch: toNumber(json.weekly_epoch),
     weeklyPoints,
     weeklyGames,
-    weeklyBest: toNumber(json.weekly_best),
+    weeklyBest: Math.round(toNumber(json.weekly_best) / 10),
     weeklyAverageScore:
       weeklyGames > 0 ? Math.round(weeklyPoints / weeklyGames) : 0,
     achievementsMask,
@@ -1533,7 +1533,7 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
             ? dbName
             : cleanOnChainName || dbName || `Sui ${formatShortSuiAddress(playerAddr)}`;
 
-        const totalPoints = toNumber(item.total_points);
+        const totalPoints = Math.round(toNumber(item.total_points) / 10);
         const gamesPlayed = toNumber(item.games_played);
         const totalCorrect = toNumber(item.total_correct);
         return {
@@ -1552,7 +1552,7 @@ export function createSuiRouter(options: SuiRouterOptions = {}): Router {
           gamesPlayed,
           totalCorrect,
           averageScore: gamesPlayed > 0 ? Math.round(totalPoints / gamesPlayed) : 0,
-          bestScore: toNumber(item.best_score),
+          bestScore: Math.round(toNumber(item.best_score) / 10),
           overallAccuracy:
             gamesPlayed > 0
               ? Math.round((totalCorrect / (gamesPlayed * 10)) * 100)

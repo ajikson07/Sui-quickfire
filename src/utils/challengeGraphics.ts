@@ -1194,8 +1194,8 @@ export async function renderChallengePosterPng(
     if (creatorWon) {
       headlineText = `${fitTextEllipsis(ctx, params.challenger.displayName.toUpperCase(), width - 220)} TAKES THE CROWN`;
       const winnerScore = creatorScore;
-      if (winnerScore === 1000) {
-        subHeadline = 'PERFECT 1,000 VICTORY · VERIFIED ON SUI QUICKFIRE';
+      if (winnerScore === 100) {
+        subHeadline = 'PERFECT 100 VICTORY · VERIFIED ON SUI QUICKFIRE';
       } else if (scoreMargin !== null && scoreMargin > 0) {
         subHeadline = `1V1 VICTORY · +${scoreMargin} PT MARGIN · VERIFIED ON SUI`;
       } else {
@@ -1204,8 +1204,8 @@ export async function renderChallengePosterPng(
     } else if (opponentWon && params.opponent) {
       headlineText = `${fitTextEllipsis(ctx, params.opponent.displayName.toUpperCase(), width - 220)} TAKES THE CROWN`;
       const winnerScore = opponentScore;
-      if (winnerScore === 1000) {
-        subHeadline = 'PERFECT 1,000 VICTORY · VERIFIED ON SUI QUICKFIRE';
+      if (winnerScore === 100) {
+        subHeadline = 'PERFECT 100 VICTORY · VERIFIED ON SUI QUICKFIRE';
       } else if (scoreMargin !== null && scoreMargin > 0) {
         subHeadline = `1V1 VICTORY · +${scoreMargin} PT MARGIN · VERIFIED ON SUI`;
       } else {
@@ -1215,7 +1215,7 @@ export async function renderChallengePosterPng(
       headlineText = 'DEADLOCK TIE · SHARED HONOR';
       subHeadline =
         creatorScore !== null
-          ? `BOTH CHALLENGERS TIED AT ${creatorScore} / 1,000`
+          ? `BOTH CHALLENGERS TIED AT ${creatorScore} / 100`
           : 'FINAL RESULTS VERIFIED ON SUI QUICKFIRE';
     } else {
       headlineText = '1V1 MATCH COMPLETED';
@@ -1365,8 +1365,8 @@ export async function renderChallengePosterPng(
   const challengerSub =
     isCompleted && creatorScore !== null
       ? creatorWon
-        ? `${creatorScore} / 1,000 · WINNER`
-        : `${creatorScore} / 1,000`
+        ? `${creatorScore} / 100 · WINNER`
+        : `${creatorScore} / 100`
       : params.challenger.suiAddress
         ? shortenSuiAddress(params.challenger.suiAddress, 4, 8)
         : params.challenger.discordUsername
@@ -1403,8 +1403,8 @@ export async function renderChallengePosterPng(
     ? 'OPPONENT WANTED'
     : isCompleted && opponentScore !== null
       ? opponentWon
-        ? `${opponentScore} / 1,000 · WINNER`
-        : `${opponentScore} / 1,000`
+        ? `${opponentScore} / 100 · WINNER`
+        : `${opponentScore} / 100`
       : params.opponent?.suiAddress
         ? shortenSuiAddress(params.opponent.suiAddress, 4, 8)
         : params.opponent?.discordUsername

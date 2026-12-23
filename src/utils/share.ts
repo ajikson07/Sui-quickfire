@@ -68,8 +68,8 @@ export function buildShareMessage(
   const url = options?.shareUrl?.trim() || getShareAppUrl();
   const displayName = options?.playerName?.trim();
   const headline = displayName
-    ? `${displayName} scored ${result.score} / 1,000 on SUI QUICKFIRE`
-    : `SUI QUICKFIRE — ${result.score} / 1,000`;
+    ? `${displayName} scored ${result.score} / 100 on SUI QUICKFIRE`
+    : `SUI QUICKFIRE — ${result.score} / 100`;
 
   return [
     headline,
@@ -90,8 +90,8 @@ export function buildXShareUrl(
   const url = options?.shareUrl?.trim() || getShareAppUrl();
   const displayName = options?.playerName?.trim();
   const text = displayName
-    ? `${displayName} scored ${result.score}/1,000 (${result.correctCount}/10 · ${result.performance.label}) on SUI QUICKFIRE!\n\n10 questions. 5 seconds each. Know Sui. Beat the clock.\n${url}`
-    : `I scored ${result.score}/1,000 (${result.correctCount}/10 · ${result.performance.label}) on SUI QUICKFIRE!\n\n10 questions. 5 seconds each. Know Sui. Beat the clock.\n${url}`;
+    ? `${displayName} scored ${result.score}/100 (${result.correctCount}/10 · ${result.performance.label}) on SUI QUICKFIRE!\n\n10 questions. 5 seconds each. Know Sui. Beat the clock.\n${url}`
+    : `I scored ${result.score}/100 (${result.correctCount}/10 · ${result.performance.label}) on SUI QUICKFIRE!\n\n10 questions. 5 seconds each. Know Sui. Beat the clock.\n${url}`;
   return `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}`;
 }
 
@@ -119,7 +119,7 @@ export function buildDiscordCommunityShareMessage(params: {
   if (params.result) {
     const who = params.playerName?.trim() || 'I';
     lines.push(
-      `**SUI QUICKFIRE** — ${who} just scored **${params.result.score} / 1,000** (${params.result.correctCount}/10 correct · ${params.result.performance.label})!`,
+      `**SUI QUICKFIRE** — ${who} just scored **${params.result.score} / 100** (${params.result.correctCount}/10 correct · ${params.result.performance.label})!`,
     );
   } else {
     lines.push('**SUI QUICKFIRE** — Fast-paced Sui ecosystem trivia!');
@@ -493,8 +493,8 @@ export async function renderResultCardPng(
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  const isPerfectWin = result.score === 1000;
-  const isVictoryTier = result.score >= 800;
+  const isPerfectWin = result.score === 100;
+  const isVictoryTier = result.score >= 80;
 
   // 2. Ambient Radial Lighting (warm championship gold spotlight for high scores)
   const topGlow = ctx.createRadialGradient(540, 520, 40, 540, 520, 620);
@@ -733,7 +733,7 @@ export async function renderResultCardPng(
   const gaugeRadius = 198;
   const scoreRatio = Math.max(0, Math.min(1, result.score / result.maxScore));
 
-  if (result.score >= 900) {
+  if (result.score >= 90) {
     drawSoloLaurelArcs(ctx, centerX, centerY, gaugeRadius);
   }
   if (isVictoryTier) {
@@ -792,7 +792,7 @@ export async function renderResultCardPng(
 
   ctx.fillStyle = isVictoryTier ? '#FDE68A' : '#64748B';
   ctx.font = '600 32px "JetBrains Mono", monospace';
-  ctx.fillText('/ 1,000', centerX, centerY + 72);
+  ctx.fillText('/ 100', centerX, centerY + 72);
 
   ctx.fillStyle = isPerfectWin
     ? '#FBBF24'

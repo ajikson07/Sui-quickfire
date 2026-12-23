@@ -204,7 +204,7 @@ export function ShareResultModal({
     setShareFeedback(null);
     const outcome = await shareResultImageFile(renderedCard.file, {
       title: 'SUI QUICKFIRE Result',
-      text: `${effectivePlayerName ? `${effectivePlayerName} scored` : 'Scored'} ${result.score}/1,000 (${result.correctCount}/10) on SUI QUICKFIRE! Know Sui. Beat the clock.`,
+      text: `${effectivePlayerName ? `${effectivePlayerName} scored` : 'Scored'} ${result.score}/100 (${result.correctCount}/10) on SUI QUICKFIRE! Know Sui. Beat the clock.`,
       url: shareUrl,
     });
     if (outcome === 'shared') {
@@ -304,7 +304,7 @@ export function ShareResultModal({
             {renderedCard && !renderError ? (
               <img
                 src={renderedCard.dataUrl}
-                alt={`SUI QUICKFIRE result card: ${result.score} out of 1000`}
+                alt={`SUI QUICKFIRE result card: ${result.score} out of 100`}
                 className={`w-full aspect-[4/5] object-contain block transition-opacity duration-150 ${
                   isRendering ? 'opacity-70' : 'opacity-100'
                 }`}

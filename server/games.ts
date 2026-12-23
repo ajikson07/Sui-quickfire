@@ -7,6 +7,8 @@ import {
 } from '../src/data/suiQuestions.ts';
 import { selectRoundQuestions } from '../src/engine/questionSelector.ts';
 import {
+  MAX_ROUND_SCORE,
+  POINTS_PER_CORRECT,
   QUESTIONS_PER_ROUND,
   calculateRoundResult,
   getPerformanceTier,
@@ -392,8 +394,8 @@ function sanitizeGuestRecordForMigration(
     typeof item.score !== 'number' ||
     !Number.isInteger(item.score) ||
     item.score < 0 ||
-    item.score > 1000 ||
-    item.score % 100 !== 0
+    item.score > MAX_ROUND_SCORE ||
+    item.score % POINTS_PER_CORRECT !== 0
   ) {
     return null;
   }
@@ -410,7 +412,7 @@ function sanitizeGuestRecordForMigration(
     item.unansweredCount < 0 ||
     item.correctCount + item.incorrectCount + item.unansweredCount !==
       QUESTIONS_PER_ROUND ||
-    item.correctCount * 100 !== item.score
+    item.correctCount * POINTS_PER_CORRECT !== item.score
   ) {
     return null;
   }
@@ -495,7 +497,7 @@ function sanitizeGuestRecordForMigration(
         correctLabel,
         correctText: q.options[q.correctIndex],
         outcome,
-        pointsEarned: outcome === 'correct' ? 100 : 0,
+        pointsEarned: outcome === 'correct' ? POINTS_PER_CORRECT : 0,
         responseTimeMs,
         explanation: q.explanation,
         sourceUrl: q.sourceUrl,

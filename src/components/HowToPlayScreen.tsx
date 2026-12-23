@@ -29,9 +29,9 @@ const RULES = [
   },
   {
     step: '04',
-    title: '100 Points for Every Correct Answer',
+    title: '10 Points for Every Correct Answer',
     detail:
-      'Correct answers earn a flat 100 points. Maximum round score is 1,000 points.',
+      'Correct answers earn a flat 10 points. Maximum round score is 100 points.',
   },
   {
     step: '05',
@@ -54,11 +54,11 @@ const RULES = [
 ];
 
 const TIERS = [
-  { range: '1,000', label: 'Sui Master', color: 'text-[#4DA2FF]' },
-  { range: '900', label: 'Sui Expert', color: 'text-emerald-400' },
-  { range: '700 – 800', label: 'Sui Knowledgeable', color: 'text-sky-300' },
-  { range: '400 – 600', label: 'Getting Familiar', color: 'text-amber-300' },
-  { range: '0 – 300', label: 'Sui Beginner', color: 'text-slate-300' },
+  { range: '100', label: 'Sui Master', color: 'text-[#4DA2FF]' },
+  { range: '90', label: 'Sui Expert', color: 'text-emerald-400' },
+  { range: '70 – 80', label: 'Sui Knowledgeable', color: 'text-sky-300' },
+  { range: '40 – 60', label: 'Getting Familiar', color: 'text-amber-300' },
+  { range: '0 – 30', label: 'Sui Beginner', color: 'text-slate-300' },
 ];
 
 export function HowToPlayScreen({
@@ -145,7 +145,7 @@ export function HowToPlayScreen({
               Round Performance Ranks
             </h2>
             <p className="mt-1 text-xs text-slate-400">
-              Ranks are awarded by points out of 1,000. Response speed is tracked separately.
+              Ranks are awarded by points out of 100. Response speed is tracked separately.
             </p>
           </div>
           <StatBar

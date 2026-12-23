@@ -484,6 +484,9 @@ export function gradeAndAttestRound(params: {
   const roundIdBytes = Buffer.from(claims.roundId, 'utf8');
   const bankVersionBytes = Buffer.from(claims.bankVersion, 'utf8');
 
+  // Deployed Sui Move contracts validate `score == correct_count * 100`, while app/verifier UI & DB use 10 pts/question (max 100).
+  const onChainScore = correctCount * 100;
+
   let attestation: AttestationOutput | null = null;
 
   if (claims.mode === 'solo_ranked') {
@@ -491,7 +494,7 @@ export function gradeAndAttestRound(params: {
       configId: config.gameConfigId,
       roundIdBytes,
       player: claims.playerAddress!,
-      score,
+      score: onChainScore,
       correctCount,
       accuracyPct: accuracyPercent,
       totalTimeMs,
@@ -509,7 +512,7 @@ export function gradeAndAttestRound(params: {
       payload: {
         roundIdHex: `0x${roundIdBytes.toString('hex')}`,
         player: claims.playerAddress!,
-        score,
+        score: onChainScore,
         correctCount,
         accuracyPct: accuracyPercent,
         totalTimeMs,
@@ -526,7 +529,7 @@ export function gradeAndAttestRound(params: {
       roundIdBytes,
       player: claims.playerAddress!,
       questionIdsDigest,
-      score,
+      score: onChainScore,
       correctCount,
       accuracyPct: accuracyPercent,
       totalTimeMs,
@@ -546,7 +549,7 @@ export function gradeAndAttestRound(params: {
         roundIdHex: `0x${roundIdBytes.toString('hex')}`,
         player: claims.playerAddress!,
         questionIdsDigestHex: claims.questionIdsDigestHex!,
-        score,
+        score: onChainScore,
         correctCount,
         accuracyPct: accuracyPercent,
         totalTimeMs,

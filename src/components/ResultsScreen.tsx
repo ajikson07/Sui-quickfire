@@ -705,7 +705,7 @@ export function ResultsScreen({
                     {record.outcome === 'correct' && (
                       <span className="inline-flex items-center gap-1 text-emerald-400 font-bold">
                         <CheckCircle2 className="h-3.5 w-3.5" />
-                        Correct · +100
+                        Correct · +10
                       </span>
                     )}
                     {record.outcome === 'incorrect' && (

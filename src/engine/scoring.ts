@@ -3,30 +3,30 @@ import type {
   PerformanceTier,
   RoundResult,
 } from '../types/game.ts';
-export const POINTS_PER_CORRECT = 100;
+export const POINTS_PER_CORRECT = 10;
 export const QUESTIONS_PER_ROUND = 10;
 export const MAX_ROUND_SCORE = QUESTIONS_PER_ROUND * POINTS_PER_CORRECT;
 
 export function getPerformanceTier(score: number): PerformanceTier {
-  if (score >= 1000) {
+  if (score >= 100) {
     return {
       label: 'Sui Master',
       summary: 'Perfect sweep across all 10 questions under the five-second clock.',
     };
   }
-  if (score >= 900) {
+  if (score >= 90) {
     return {
       label: 'Sui Expert',
       summary: 'Strong command of the Sui ecosystem, key projects, and everyday concepts.',
     };
   }
-  if (score >= 700) {
+  if (score >= 70) {
     return {
       label: 'Sui Knowledgeable',
       summary: 'Strong grasp of core Sui concepts with room for a clean sweep.',
     };
   }
-  if (score >= 400) {
+  if (score >= 40) {
     return {
       label: 'Getting Familiar',
       summary: 'Solid foundation. A few more rounds will sharpen recall under pressure.',

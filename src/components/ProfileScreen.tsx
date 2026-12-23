@@ -965,7 +965,7 @@ export function ProfileScreen({
                   },
                   {
                     label: 'Highest Score',
-                    value: `${player.stats.highestScore}/1,000`,
+                    value: `${player.stats.highestScore}/100`,
                     valueClassName: 'text-emerald-400',
                   },
                 ]}
@@ -1169,7 +1169,7 @@ export function ProfileScreen({
                       },
                       {
                         label: 'Best Score',
-                        value: onChainProfile.bestScore,
+                        value: `${onChainProfile.bestScore}/100`,
                         valueClassName: 'text-emerald-400',
                       },
                       {
@@ -1490,7 +1490,7 @@ export function ProfileScreen({
                         <div>
                           <div className="flex flex-wrap items-center gap-2.5">
                             <span className="font-mono text-xl font-extrabold text-slate-50 tabular-nums">
-                              {game.finalScore} / 1,000
+                              {game.finalScore} / 100
                             </span>
                             <span className="text-xs font-semibold text-[#60B4FF]">
                               {game.performanceLabel}
@@ -1629,7 +1629,7 @@ export function ProfileScreen({
                                         <Clock className="h-3.5 w-3.5" />
                                       )}
                                       {rec.outcome === 'correct'
-                                        ? '+100'
+                                        ? '+10'
                                         : rec.outcome === 'incorrect'
                                           ? 'Wrong'
                                           : 'Timeout'}{' '}

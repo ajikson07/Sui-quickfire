@@ -650,7 +650,7 @@ export function LeaderboardScreen({
                   title="Sign in with zkLogin to claim your on-chain rank"
                   description={`Guest practice rounds${
                     guestStats.gamesPlayed > 0
-                      ? ` (${guestStats.gamesPlayed} local ${guestStats.gamesPlayed === 1 ? 'round' : 'rounds'}, best ${guestStats.personalBest} / 1,000)`
+                      ? ` (${guestStats.gamesPlayed} local ${guestStats.gamesPlayed === 1 ? 'round' : 'rounds'}, best ${guestStats.personalBest} / 100)`
                       : ''
                   } stay local on this device.`}
                   action={
@@ -861,7 +861,7 @@ export function LeaderboardScreen({
                 title="Sign in with zkLogin to view your rank"
                 description={`You are currently playing in Guest Mode${
                   guestStats.gamesPlayed > 0
-                    ? ` (${guestStats.gamesPlayed} local ${guestStats.gamesPlayed === 1 ? 'round' : 'rounds'}, best ${guestStats.personalBest} / 1,000).`
+                    ? ` (${guestStats.gamesPlayed} local ${guestStats.gamesPlayed === 1 ? 'round' : 'rounds'}, best ${guestStats.personalBest} / 100).`
                     : '.'
                 } Guest scores stay local on this device.`}
                 action={

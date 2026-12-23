@@ -113,7 +113,7 @@ export function HistoryScreen({
               {
                 label: 'Highest Score',
                 value: player.stats.highestScore,
-                sublabel: 'out of 1,000 pts',
+                sublabel: 'out of 100 pts',
                 valueClassName: 'text-[#4DA2FF]',
               },
               {
@@ -170,7 +170,7 @@ export function HistoryScreen({
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2.5">
                         <span className="font-mono text-xl font-extrabold text-slate-50 tabular-nums">
-                          {entry.finalScore} / 1,000
+                          {entry.finalScore} / 100
                         </span>
                         <span className="text-xs font-semibold text-[#60B4FF]">
                           {entry.performanceLabel}
@@ -338,7 +338,7 @@ export function HistoryScreen({
             {
               label: 'Local Best',
               value: guestStats.personalBest,
-              sublabel: 'out of 1,000 pts',
+              sublabel: 'out of 100 pts',
               valueClassName: 'text-[#4DA2FF]',
             },
             {
@@ -381,7 +381,7 @@ export function HistoryScreen({
                 <div>
                   <div className="flex flex-wrap items-baseline gap-2.5">
                     <span className="font-mono text-xl font-extrabold text-slate-50 tabular-nums">
-                      {entry.score} / 1,000
+                      {entry.score} / 100
                     </span>
                     <span className="text-xs font-semibold text-[#60B4FF]">
                       {entry.performanceLabel}

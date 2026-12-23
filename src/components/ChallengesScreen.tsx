@@ -1366,7 +1366,7 @@ export function ChallengesScreen({
                       <div className="font-mono text-2xl sm:text-3xl font-extrabold text-[#4DA2FF] tabular-nums">
                         {onChainDetail.creatorResult.score}
                         <span className="block text-[11px] font-normal text-slate-500">
-                          / 1,000 pts
+                          / 100 pts
                         </span>
                       </div>
                     ) : (
@@ -1442,7 +1442,7 @@ export function ChallengesScreen({
                           <div className="font-mono text-2xl sm:text-3xl font-extrabold text-[#4DA2FF] tabular-nums">
                             {onChainDetail.opponentResult.score}
                             <span className="block text-[11px] font-normal text-slate-500">
-                              / 1,000 pts
+                              / 100 pts
                             </span>
                           </div>
                         ) : (
@@ -1536,7 +1536,7 @@ export function ChallengesScreen({
             {pendingAttestation && (
               <AlertBanner
                 tone="warning"
-                title={`Verified Score Ready (${pendingAttestation.payload.score} / 1,000)`}
+                title={`Verified Score Ready (${Math.round(pendingAttestation.payload.score / 10)} / 100)`}
                 action={
                   <button
                     type="button"
@@ -1946,7 +1946,7 @@ export function ChallengesScreen({
                           <div className="font-mono text-2xl sm:text-3xl font-extrabold text-[#4DA2FF] tabular-nums">
                             {detail.creatorSummary.finalScore}
                             <span className="block text-[11px] font-normal text-slate-500">
-                              / 1,000 pts
+                              / 100 pts
                             </span>
                           </div>
                         ) : (
@@ -2026,7 +2026,7 @@ export function ChallengesScreen({
                               <div className="font-mono text-2xl sm:text-3xl font-extrabold text-[#4DA2FF] tabular-nums">
                                 {detail.opponentSummary.finalScore}
                                 <span className="block text-[11px] font-normal text-slate-500">
-                                  / 1,000 pts
+                                  / 100 pts
                                 </span>
                               </div>
                             ) : (
@@ -2433,7 +2433,7 @@ export function ChallengesScreen({
                                       <Clock className="h-3.5 w-3.5" />
                                     )}
                                     {side.ans.outcome === 'correct'
-                                      ? '+100'
+                                      ? '+10'
                                       : side.ans.outcome === 'incorrect'
                                         ? 'Wrong'
                                         : 'Timeout'}{' '}

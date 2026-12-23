@@ -258,7 +258,7 @@ export function HomeScreen({
                   Round Format
                 </span>
                 <span className="font-mono text-slate-400 tabular-nums">
-                  +100 pts / correct
+                  +10 pts / correct
                 </span>
               </div>
 
@@ -298,7 +298,7 @@ export function HomeScreen({
                           `Sui ${shortenSuiAddress(zkLogin.suiAddress, 4, 8)}`}
                       </div>
                       <div className="text-slate-400 font-mono tabular-nums truncate">
-                        Best {activeBest}/1,000 · {activeGamesCount} saved
+                        Best {activeBest}/100 · {activeGamesCount} saved
                         {onChainProfile
                           ? ` · ${onChainProfile.gamesPlayed} on-chain`
                           : ''}
@@ -328,7 +328,7 @@ export function HomeScreen({
                         {player.effectiveDisplayName}
                       </div>
                       <div className="text-slate-400 font-mono tabular-nums truncate">
-                        Best {activeBest}/1,000 · {activeGamesCount} saved rounds
+                        Best {activeBest}/100 · {activeGamesCount} saved rounds
                       </div>
                     </div>
                   </div>
@@ -344,7 +344,7 @@ export function HomeScreen({
                 <div className="flex items-center justify-between gap-3 border-t border-white/[0.08] pt-3.5 text-xs text-slate-400 tabular-nums">
                   <span>
                     {activeGamesCount > 0
-                      ? `Guest · Best ${activeBest}/1,000 · Avg ${activeAverage}`
+                      ? `Guest · Best ${activeBest}/100 · Avg ${activeAverage}`
                       : 'Guest Mode ready · Press Enter or Space to start'}
                   </span>
                   <button

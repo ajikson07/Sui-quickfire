@@ -616,6 +616,82 @@ function initSchema(db: DatabaseSync): void {
   if (!oauthStateCols.has('zk_sub_hash')) {
     db.exec('ALTER TABLE oauth_states ADD COLUMN zk_sub_hash TEXT;');
   }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS app_migrations (
+      key TEXT PRIMARY KEY,
+      applied_at TEXT NOT NULL
+    );
+  `);
+
+  const migrationApplied = db
+    .prepare('SELECT 1 FROM app_migrations WHERE key = ?')
+    .get('score_scale_100_v1');
+
+  if (!migrationApplied) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.exec(`
+        UPDATE game_sessions
+        SET final_score = correct_answers * 10
+        WHERE correct_answers > 0 AND final_score = correct_answers * 100;
+
+        UPDATE challenge_attempts
+        SET final_score = correct_answers * 10
+        WHERE correct_answers > 0 AND final_score = correct_answers * 100;
+      `);
+
+      const rewriteRecordsScale = (tableName: 'game_sessions' | 'challenge_attempts') => {
+        const rows = db
+          .prepare(
+            `SELECT id, records_json FROM ${tableName} WHERE records_json LIKE '%"pointsEarned":100%'`,
+          )
+          .all() as Array<{ id: string; records_json: string }>;
+        const updateStmt = db.prepare(
+          `UPDATE ${tableName} SET records_json = ? WHERE id = ?`,
+        );
+        for (const row of rows) {
+          try {
+            const parsed = JSON.parse(row.records_json);
+            if (!Array.isArray(parsed)) continue;
+            let changed = false;
+            const next = parsed.map((rec) => {
+              if (
+                rec &&
+                typeof rec === 'object' &&
+                (rec as Record<string, unknown>).pointsEarned === 100
+              ) {
+                changed = true;
+                return { ...(rec as Record<string, unknown>), pointsEarned: 10 };
+              }
+              return rec;
+            });
+            if (changed) {
+              updateStmt.run(JSON.stringify(next), row.id);
+            }
+          } catch {
+            // Leave malformed legacy JSON untouched
+          }
+        }
+      };
+
+      rewriteRecordsScale('game_sessions');
+      rewriteRecordsScale('challenge_attempts');
+
+      db.prepare(
+        'INSERT INTO app_migrations (key, applied_at) VALUES (?, ?)',
+      ).run('score_scale_100_v1', new Date().toISOString());
+
+      db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // Ignore rollback error
+      }
+      throw err;
+    }
+  }
 }
 
 export function sha256(value: string): string {

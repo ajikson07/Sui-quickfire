@@ -5,6 +5,7 @@ import type {
 } from '../types/game';
 
 const STORAGE_KEY = 'sui_quickfire_history_v1';
+const SCORE_SCALE_MIGRATION_KEY = 'sui_quickfire_score_scale_100_v1';
 const MAX_STORED_ROUNDS = 50;
 
 export interface GameHistoryRepository {
@@ -63,10 +64,43 @@ export class LocalGameHistoryRepository implements GameHistoryRepository {
 
     try {
       const raw = this.storage.getItem(STORAGE_KEY);
-      if (!raw) return [];
+      const needsScaleMigration =
+        this.storage.getItem(SCORE_SCALE_MIGRATION_KEY) !== '1';
+      if (!raw) {
+        if (needsScaleMigration) {
+          this.storage.setItem(SCORE_SCALE_MIGRATION_KEY, '1');
+        }
+        return [];
+      }
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) return [];
-      return parsed.filter(isValidStoredSummary);
+      const valid = parsed.filter(isValidStoredSummary);
+
+      if (needsScaleMigration) {
+        let changed = false;
+        const migrated = valid.map((entry) => {
+          if (entry.correctCount > 0 && entry.score === entry.correctCount * 100) {
+            changed = true;
+            return {
+              ...entry,
+              score: entry.correctCount * 10,
+              records: Array.isArray(entry.records)
+                ? entry.records.map((rec) =>
+                    rec.pointsEarned === 100 ? { ...rec, pointsEarned: 10 } : rec,
+                  )
+                : entry.records,
+            };
+          }
+          return entry;
+        });
+        if (changed) {
+          this.storage.setItem(STORAGE_KEY, JSON.stringify(migrated));
+        }
+        this.storage.setItem(SCORE_SCALE_MIGRATION_KEY, '1');
+        return migrated;
+      }
+
+      return valid;
     } catch {
       return [];
     }
